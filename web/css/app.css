@@ -57,9 +57,10 @@ select.narrow,.narrow{width:62px}.w58{width:54px}
 .pp-head>div:first-child{display:grid;grid-template-rows:18px 30px;align-content:start;min-width:104px}
 #ptitle{align-self:center;line-height:18px}
 .pct{align-self:end;font:700 30px/30px var(--mono);color:var(--ac);letter-spacing:-.02em;min-width:104px}
-.metrics{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.35fr);gap:14px;min-width:0;align-items:stretch}
+.metrics{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1.25fr) minmax(0,.95fr) minmax(0,1.2fr);gap:14px;min-width:0;align-items:stretch}
 .metric{display:grid;grid-template-rows:18px 30px;min-width:0}
-.metric small{display:block;align-self:center;color:var(--mu);font-size:11px;line-height:18px;white-space:nowrap}
+.metric small{display:block;align-self:center;color:var(--mu);font-size:11px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spd-part{font:600 10.5px var(--mono);color:var(--ac)}
 .metric b{display:block;align-self:end;font:700 14.5px/30px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar{height:10px;border-radius:5px;background:var(--s3);overflow:hidden}
 .bar i{display:block;height:100%;width:0;border-radius:5px;background:linear-gradient(90deg,var(--ac),var(--ac2));transition:width .4s}

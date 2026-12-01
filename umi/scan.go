@@ -895,6 +895,7 @@ func RunScan(opts ScanOpts, roots []string) {
 		Scan.T1 = nowSec()
 		Scan.Result = res
 		PL.Unlock()
+		NotifySSE()
 	}()
 
 	cfg := ApplyCfg()

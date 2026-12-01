@@ -79,7 +79,7 @@ func BuildOSSParams(cfg map[string]string, bucket string) OSSParams {
 	}
 	jobs, _ := strconv.Atoi(cfg["jobs"])
 	if jobs <= 0 {
-		jobs = 16
+		jobs = 3
 	}
 	parallel, _ := strconv.Atoi(cfg["parallel"])
 	if parallel <= 0 {
@@ -157,6 +157,8 @@ func sharedAliyunUploadTransport() *http.Transport {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 			ResponseHeaderTimeout: 180 * time.Second,
+			WriteBufferSize:       64 * 1024,
+			ReadBufferSize:        32 * 1024,
 			DisableCompression:    true,
 		}
 	})
@@ -253,6 +255,47 @@ func isNoSuchKey(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "NoSuchKey") || strings.Contains(msg, "StatusCode: 404") || strings.Contains(msg, "status code 404")
+}
+
+// isNoSuchUpload 判断错误是否为分片 UploadId 失效或已清理。
+func isNoSuchUpload(err error) bool {
+	if err == nil {
+		return false
+	}
+	var svcErr *oss.ServiceError
+	if errors.As(err, &svcErr) && svcErr.Code == "NoSuchUpload" {
+		return true
+	}
+	return strings.Contains(err.Error(), "NoSuchUpload")
+}
+
+// clearOSSUploadCheckpoints 清理指定本地文件失效的分片上传断点文件（.ucp），以便重试时重新初始化上传。
+func clearOSSUploadCheckpoints(localPath, ckptDir string) {
+	if ckptDir == "" {
+		return
+	}
+	absPath, err := filepath.Abs(localPath)
+	if err != nil {
+		absPath = localPath
+	}
+	srcHash := md5.Sum([]byte(absPath))
+	prefix := hex.EncodeToString(srcHash[:]) + "-"
+	dirs := []string{ckptDir}
+	if parent := filepath.Dir(ckptDir); parent != ckptDir {
+		dirs = append(dirs, parent)
+	}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, oss.CheckpointFileSuffixUploader) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
 }
 
 // LooksNetwork detects transient network/socket/DNS/5xx errors eligible for disconnect wait-and-resume.
@@ -501,10 +544,16 @@ const (
 	adaptiveMaxIdealPartSize int64 = 64 * 1024 * 1024
 	adaptiveHardMaxPartSize  int64 = 5 * 1024 * 1024 * 1024
 	adaptiveMaxPartNumInner  int64 = 1000
-	adaptiveMinIdealPartNum  int64 = 20
 	adaptiveMaxIdealPartNum  int64 = 500
 	adaptiveAlignBytes       int64 = 1024 * 1024
 )
+
+// UploadPartPlan 描述单个文件本次上传使用的自适应分片尺寸、分片总数与分片并发数。
+type UploadPartPlan struct {
+	PartSize  int64
+	PartCount int
+	Parallel  int
+}
 
 // CalcAdaptivePartSize 参照 oss-browser2 算法按文件大小动态计算分片大小，兼顾连接吞吐与分片数量。
 func CalcAdaptivePartSize(fileSize int64) int64 {
@@ -526,10 +575,6 @@ func CalcAdaptivePartSize(fileSize int64) int64 {
 		partCount = max(1, partCount/5)
 		partSize = ceilDiv(fileSize, partCount)
 	}
-	for partSize < adaptiveMinPartSize && partCount > adaptiveMinIdealPartNum {
-		partSize *= 5
-		partCount = ceilDiv(fileSize, partSize)
-	}
 	partSize = ceilDiv(partSize, adaptiveAlignBytes) * adaptiveAlignBytes
 	if partSize > adaptiveMaxIdealPartSize {
 		partSize = adaptiveMaxIdealPartSize
@@ -547,8 +592,8 @@ func CalcAdaptivePartSize(fileSize int64) int64 {
 	return partSize
 }
 
-// CalcAdaptiveParallel 参照 oss-browser2 的阶梯并发策略，按分片总数计算单文件分片并发度。
-func CalcAdaptiveParallel(fileSize, partSize int64, baseParallel, maxParallel int) int {
+// CalcAdaptiveParallel 严格按 oss-browser2 阶梯策略依据分片数确定单文件分片并发度。
+func CalcAdaptiveParallel(fileSize, partSize int64, maxParallel int) int {
 	if fileSize <= MultipartThreshold || partSize <= 0 {
 		return 1
 	}
@@ -556,24 +601,20 @@ func CalcAdaptiveParallel(fileSize, partSize int64, baseParallel, maxParallel in
 	if partCount <= 1 {
 		return 1
 	}
-	var stepped int
+	var parallel int
 	switch {
 	case partCount < 2:
-		stepped = 1
+		parallel = 1
 	case partCount < 4:
-		stepped = 2
+		parallel = 2
 	case partCount <= 20:
-		stepped = 4
+		parallel = 4
 	case partCount <= 300:
-		stepped = 8
+		parallel = 8
 	case partCount <= 500:
-		stepped = 10
+		parallel = 10
 	default:
-		stepped = 12
-	}
-	parallel := stepped
-	if baseParallel > parallel {
-		parallel = baseParallel
+		parallel = 12
 	}
 	if maxParallel > 0 && parallel > maxParallel {
 		parallel = maxParallel
@@ -585,6 +626,34 @@ func CalcAdaptiveParallel(fileSize, partSize int64, baseParallel, maxParallel in
 		parallel = 1
 	}
 	return parallel
+}
+
+// EffectiveAdaptiveMaxParallel 返回当前生效的分片并发上限（至少保留默认阶梯上限 12）。
+func EffectiveAdaptiveMaxParallel() int {
+	return max(12, configInt(ActiveCfg(), "max_parallel", 12))
+}
+
+// BuildUploadPartPlan 根据文件大小与并发上限生成完整分片执行计划（小于阈值时为直传）。
+func BuildUploadPartPlan(fileSize int64, maxParallel int) UploadPartPlan {
+	if maxParallel <= 0 {
+		maxParallel = 12
+	}
+	if fileSize <= 0 {
+		return UploadPartPlan{PartSize: 0, PartCount: 1, Parallel: 1}
+	}
+	if fileSize <= MultipartThreshold {
+		return UploadPartPlan{PartSize: fileSize, PartCount: 1, Parallel: 1}
+	}
+	partSize := CalcAdaptivePartSize(fileSize)
+	partCount := int((fileSize + partSize - 1) / partSize)
+	if partCount < 1 {
+		partCount = 1
+	}
+	return UploadPartPlan{
+		PartSize:  partSize,
+		PartCount: partCount,
+		Parallel:  CalcAdaptiveParallel(fileSize, partSize, maxParallel),
+	}
 }
 
 func isOSSResumeProgress(resumeBytes, inc, transferred int64) bool {
@@ -685,10 +754,7 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		return NewUploadError("本地文件大小无效: %s", localPath)
 	}
 
-	partSize := CalcAdaptivePartSize(size)
-	baseParallel := CurrentUploadParallel(c.params.Parallel)
-	maxParallel := max(baseParallel, configInt(ActiveCfg(), "max_parallel", 12))
-	parallel := CalcAdaptiveParallel(size, partSize, baseParallel, maxParallel)
+	plan := BuildUploadPartPlan(size, EffectiveAdaptiveMaxParallel())
 	useCheckpoint := size >= MultipartThreshold && ckptDir != ""
 	if useCheckpoint {
 		if err := os.MkdirAll(ckptDir, 0o700); err != nil {
@@ -717,8 +783,8 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		resumePending := resumeBytes > 0
 
 		uploader := oss.NewUploader(c.client, func(uo *oss.UploaderOptions) {
-			uo.PartSize = partSize
-			uo.ParallelNum = parallel
+			uo.PartSize = plan.PartSize
+			uo.ParallelNum = plan.Parallel
 			uo.LeavePartsOnError = true
 			if useCheckpoint {
 				uo.EnableCheckpoint = true
@@ -750,6 +816,9 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		}
 
 		_, uploadErr := uploader.UploadFile(AppCtx, req, localPath)
+		if uploadErr != nil && useCheckpoint && isNoSuchUpload(uploadErr) {
+			clearOSSUploadCheckpoints(localPath, ckptDir)
+		}
 		return uploadErr
 	})
 	if err != nil {

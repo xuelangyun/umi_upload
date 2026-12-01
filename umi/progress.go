@@ -143,6 +143,35 @@ type Job struct {
 	logSequence    uint64 // Total log entries appended since this job started.
 	Actives        []*JobContext
 	M              *Meter
+	activeParts    map[uint64]UploadPartPlan
+	nextPartToken  uint64
+}
+
+// BeginUploadPart 登记当前正在上传文件的实际分片方案并触发 SSE 刷新，返回的清理函数在结束时移除该记录。
+func BeginUploadPart(ctx *JobContext, plan UploadPartPlan) func() {
+	if ctx == nil || ctx.Parent == nil {
+		return func() {}
+	}
+	job := ctx.Parent
+	PL.Lock()
+	if job.activeParts == nil {
+		job.activeParts = make(map[uint64]UploadPartPlan)
+	}
+	job.nextPartToken++
+	token := job.nextPartToken
+	job.activeParts[token] = plan
+	PL.Unlock()
+	NotifySSE()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			PL.Lock()
+			delete(job.activeParts, token)
+			PL.Unlock()
+			NotifySSE()
+		})
+	}
 }
 
 func JobLog(j *Job, tag string, text string) {
@@ -429,6 +458,38 @@ func ProgView(j *Job) map[string]any {
 			fail++
 		}
 	}
+	activeUploads := len(j.activeParts)
+	partStreams := 0
+	var repMultipart UploadPartPlan
+	var repSingle UploadPartPlan
+	hasMultipart := false
+	hasSingle := false
+	for _, plan := range j.activeParts {
+		partStreams += plan.Parallel
+		if plan.PartCount > 1 {
+			if !hasMultipart || plan.PartSize > repMultipart.PartSize ||
+				(plan.PartSize == repMultipart.PartSize && (plan.PartCount > repMultipart.PartCount ||
+					(plan.PartCount == repMultipart.PartCount && plan.Parallel > repMultipart.Parallel))) {
+				repMultipart = plan
+				hasMultipart = true
+			}
+		} else if !hasSingle || plan.PartSize > repSingle.PartSize {
+			repSingle = plan
+			hasSingle = true
+		}
+	}
+	var partSize int64
+	var partCount, partParallel int
+	switch {
+	case hasMultipart:
+		partSize = repMultipart.PartSize
+		partCount = repMultipart.PartCount
+		partParallel = repMultipart.Parallel
+	case hasSingle:
+		partSize = repSingle.PartSize
+		partCount = 1
+		partParallel = 1
+	}
 	meter := j.M
 	PL.Unlock()
 
@@ -525,10 +586,15 @@ func ProgView(j *Job) map[string]any {
 		"sent":        sentSum,
 		"hashed":      hashedSum,
 		"total":       totalSum,
-		"speed":       spd,
-		"rep_speed":   repVal,
-		"avg":         avgSpd,
-		"ok":          ok,
-		"fail":        fail,
+		"speed":          spd,
+		"rep_speed":      repVal,
+		"avg":            avgSpd,
+		"ok":             ok,
+		"fail":           fail,
+		"active_uploads": activeUploads,
+		"part_streams":   partStreams,
+		"part_size":      partSize,
+		"part_count":     partCount,
+		"part_parallel":  partParallel,
 	}
 }

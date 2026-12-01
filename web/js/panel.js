@@ -59,6 +59,27 @@ function renderProblemsButton() {
   return nw;
 }
 
+/** 格式化当前正在上传文件的实际分片信息（标签文本与完整悬停说明） */
+function formatUploadPartInfo(prog) {
+  if (!prog || !prog.active_uploads) return {label: '', title: ''};
+  const partCount = Number(prog.part_count || 0);
+  const partParallel = Number(prog.part_parallel || 0);
+  const partStreams = Number(prog.part_streams || 0);
+  const activeUploads = Number(prog.active_uploads || 0);
+  if (partCount > 1 && prog.part_size > 0) {
+    const mb = prog.part_size / (1024 * 1024);
+    const sizeText = mb >= 1 ? (Number.isInteger(mb) ? mb : mb.toFixed(1)) + 'MB' : sz(prog.part_size);
+    return {
+      label: ` · ${sizeText}×${partParallel}`,
+      title: `进行中 ${activeUploads} 个文件（总分片流 ${partStreams}）｜主大文件分片 ${sizeText} · 共 ${partCount} 片 · 并发 ${partParallel}`,
+    };
+  }
+  return {
+    label: ' · 直传',
+    title: `进行中 ${activeUploads} 个小文件（总并发流 ${partStreams}）｜单文件直传`,
+  };
+}
+
 /* 进度卡片 + 日志。j = /api/state.job */
 function showJob(j) {
   if (!j) return;
@@ -70,6 +91,10 @@ function showJob(j) {
   const running = !j.done, progressBar = bar.parentNode;
   if (progressBar.classList.contains('run') !== running) progressBar.classList.toggle('run', running);
   setPanelText('spd', j.done ? '—' : (p.rep_speed ? sz(p.rep_speed) : sz(p.speed)) + '/s');
+  const partInfo = (!j.done && j.action === 'upload') ? formatUploadPartInfo(p) : {label: '', title: ''};
+  setPanelText('spdPart', partInfo.label);
+  const spdMetric = $('spdMetric');
+  if (spdMetric && spdMetric.title !== partInfo.title) spdMetric.title = partInfo.title;
   setPanelText('sent', j.done ? '—' : sz(p.sent) + ' / ' + sz(p.total));
   setPanelText('fil', j.done ? '—' : `${p.fdone}/${p.ftotal} · ${p.files}/${p.total_files}`);
   setPanelText('eta', hms(p.elapsed) + ' / ' + (p.eta != null ? hms(p.eta) : '—'));

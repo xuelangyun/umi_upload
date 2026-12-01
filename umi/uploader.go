@@ -360,7 +360,7 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 
 	jobsN, _ := strconv.Atoi(c["jobs"])
 	if jobsN < 1 {
-		jobsN = 16
+		jobsN = 3
 	}
 	order := EffectiveOrder(c)
 	keyPrefix, err := oss.KeyOf(ds.RawURI)
@@ -422,11 +422,14 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 		if sz, ok := skipRemote[it.Rel]; ok && sz == it.Size {
 			AddProgressSent(ctx, it.Size)
 		} else {
+			plan := BuildUploadPartPlan(it.Size, EffectiveAdaptiveMaxParallel())
+			finishPart := BeginUploadPart(ctx, plan)
 			uerr := oss.UploadFile(it.Path, keyPrefix+it.Rel, it.Size, ckptSubDir, func(delta int64) {
 				AddProgressSent(ctx, delta)
 			}, func(delta int64) {
 				AddNetworkTraffic(ctx, delta)
 			})
+			finishPart()
 			if uerr != nil {
 				errMu.Lock()
 				if firstErr == nil {
@@ -627,11 +630,14 @@ func uploadBySliceVerified(ctx *JobContext, oss OSSClient, ds *DatasetMeta, sort
 				if sz, ok := skipRemote[item.Rel]; ok && sz == item.Size {
 					AddProgressSent(ctx, item.Size)
 				} else {
+					plan := BuildUploadPartPlan(item.Size, EffectiveAdaptiveMaxParallel())
+					finishPart := BeginUploadPart(ctx, plan)
 					uerr := oss.UploadFile(item.Path, keyPrefix+item.Rel, item.Size, ckptSubDir, func(delta int64) {
 						AddProgressSent(ctx, delta)
 					}, func(delta int64) {
 						AddNetworkTraffic(ctx, delta)
 					})
+					finishPart()
 					if uerr != nil {
 						errMu.Lock()
 						if firstErr == nil {

@@ -574,4 +574,21 @@ test("speculation rules, LCP loading hints, tooltips, containment, and chunked y
   const token = vm.runInContext("++tableRenderToken", ctxChunked);
   await ctxChunked.renderTableRowsChunked(mockTbody, items, item => `<tr><td>${item}</td></tr>`, token);
   assert.equal(appendedChunks.length, 3);
+
+  assert.ok(html.includes('id="spdPart"'));
+  const ctxPanel = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8"), ctxPanel);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8"), ctxPanel);
+  const partDisplay = JSON.parse(vm.runInContext(
+    `JSON.stringify({
+      idle: formatUploadPartInfo({active_uploads: 0}),
+      direct: formatUploadPartInfo({active_uploads: 2, part_streams: 2, part_size: 2097152, part_count: 1, part_parallel: 1}),
+      multi: formatUploadPartInfo({active_uploads: 3, part_streams: 10, part_size: 22020096, part_count: 98, part_parallel: 8}),
+    })`,
+    ctxPanel,
+  ));
+  assert.deepEqual(partDisplay.idle, {label: "", title: ""});
+  assert.equal(partDisplay.direct.label, " · 直传");
+  assert.equal(partDisplay.multi.label, " · 21MB×8");
+  assert.ok(partDisplay.multi.title.includes("共 98 片"));
 });

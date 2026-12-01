@@ -240,8 +240,8 @@ func RunJob(job *Job, action string, recs []*DatasetRecord, c map[string]string)
 	datasetLimiter := NewDynamicLimiter(workers)
 	var stopTuner func()
 	if action == "upload" {
-		maxFiles := configInt(c, "max_jobs", 48)
-		initial := workers * configInt(c, "jobs", 16)
+		maxFiles := configInt(c, "max_jobs", 10)
+		initial := workers * configInt(c, "jobs", 3)
 		if initial > maxFiles { initial = maxFiles }
 		if initial < 1 { initial = 1 }
 		job.UploadLimiter = NewDynamicLimiter(initial)
@@ -334,6 +334,7 @@ func RunJob(job *Job, action string, recs []*DatasetRecord, c map[string]string)
 	job.TEnd = &now
 	CurJob = nil
 	PL.Unlock()
+	NotifySSE()
 }
 
 func truncateStr(s string, maxLen int) string {

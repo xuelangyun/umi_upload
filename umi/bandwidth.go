@@ -134,7 +134,7 @@ func applyRuntimeConfigLocked(cfg map[string]string) {
 	datasetLimitChanged := previous == nil || previous["ds_jobs"] != cfg["ds_jobs"]
 
 	jobs, _ := strconv.Atoi(cfg["jobs"])
-	if jobs < 1 { jobs = 16 }
+	if jobs < 1 { jobs = 3 }
 	dsJobs, _ := strconv.Atoi(cfg["ds_jobs"])
 	if dsJobs < 1 { dsJobs = 1 }
 
@@ -154,7 +154,7 @@ func applyRuntimeConfigLocked(cfg map[string]string) {
 		runtimeParallel.Store(int64(parallel))
 	}
 	if fileLimitChanged && limiter != nil {
-		limiter.SetLimit(min(jobs*dsJobs, configInt(cfg, "max_jobs", 48)))
+		limiter.SetLimit(min(jobs*dsJobs, configInt(cfg, "max_jobs", 10)))
 	}
 	if datasetLimitChanged && dsLimiter != nil {
 		dsLimiter.SetLimit(dsJobs)
@@ -243,7 +243,7 @@ func tuneActionAllowed(cfg map[string]string, speedMbps float64) bool {
 	if !configBool(cfg, "auto_tune", true) {
 		return false
 	}
-	target := configFloat(cfg, "target_mbps", 350)
+	target := configFloat(cfg, "target_mbps", 0)
 	return target <= 0 || speedMbps < target*0.95
 }
 
@@ -433,7 +433,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 	}
 	initialCfg := ActiveCfg()
 	initialActive, initialLimit := job.UploadLimiter.Stats()
-	initialTarget := configFloat(initialCfg, "target_mbps", 350)
+	initialTarget := configFloat(initialCfg, "target_mbps", 0)
 	initialEnabled := configBool(initialCfg, "auto_tune", true)
 	initialState, initialReason := "monitoring", "正在采集上传吞吐"
 	if !initialEnabled {
@@ -443,7 +443,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 		Enabled: initialEnabled, TargetMbps: initialTarget,
 		CurrentMbps: job.M.Speed()*8/1e6, ActiveFiles: initialActive,
 		FileLimit: initialLimit, Parallel: CurrentUploadParallel(4),
-		MaxFiles: configInt(initialCfg, "max_jobs", 48),
+		MaxFiles: configInt(initialCfg, "max_jobs", 10),
 		State: initialState, Reason: initialReason,
 		Change: func() string { if initialEnabled { return "等待首次调整" }; return "自动调优已关闭" }(),
 	})
@@ -462,8 +462,8 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 			case <-ticker.C:
 				cfg := ActiveCfg() // read the latest saved settings on every cycle
 				enabled := configBool(cfg, "auto_tune", true)
-				target := configFloat(cfg, "target_mbps", 350)
-				maxFiles := configInt(cfg, "max_jobs", 48)
+				target := configFloat(cfg, "target_mbps", 0)
+				maxFiles := configInt(cfg, "max_jobs", 10)
 				maxParallel := configInt(cfg, "max_parallel", 12)
 				speed := job.M.Speed() * 8 / 1e6
 				active, currentLimit := job.UploadLimiter.Stats()
@@ -501,7 +501,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 					runtimeConfigMu.Lock()
 					latestCfg := ActiveCfg()
 					enabled = configBool(latestCfg, "auto_tune", true)
-					target = configFloat(latestCfg, "target_mbps", 350)
+					target = configFloat(latestCfg, "target_mbps", 0)
 					// Re-sample throughput under the same lock that serializes
 					// configuration publication and tuner changes. The sample
 					// computed at the start of this 20-second cycle may be stale.
@@ -518,7 +518,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 					}
 					_, currentLimit := job.UploadLimiter.Stats()
 					nextLimit := decision.fileLimit
-					if ceiling := configInt(latestCfg, "max_jobs", 48); nextLimit > ceiling {
+					if ceiling := configInt(latestCfg, "max_jobs", 10); nextLimit > ceiling {
 						nextLimit = ceiling
 					}
 					if nextLimit > currentLimit {
@@ -527,12 +527,12 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 					}
 					runtimeConfigMu.Unlock()
 					decision.fileLimit = nextLimit
-					JobLog(job, "", fmt.Sprintf("带宽调优：文件并发上限调整为 %d，当前吞吐 %.1f Mbps，目标 %.1f Mbps", nextLimit, speed, configFloat(latestCfg, "target_mbps", 350)))
+					JobLog(job, "", fmt.Sprintf("带宽调优：文件并发上限调整为 %d，当前吞吐 %.1f Mbps，目标 %.1f Mbps", nextLimit, speed, configFloat(latestCfg, "target_mbps", 0)))
 				case "parts":
 					runtimeConfigMu.Lock()
 					latestCfg := ActiveCfg()
 					enabled = configBool(latestCfg, "auto_tune", true)
-					target = configFloat(latestCfg, "target_mbps", 350)
+					target = configFloat(latestCfg, "target_mbps", 0)
 					// Re-sample throughput under the same lock that serializes
 					// configuration publication and tuner changes. The sample
 					// computed at the start of this 20-second cycle may be stale.
@@ -558,7 +558,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 					}
 					runtimeConfigMu.Unlock()
 					decision.parallel = nextParallel
-					JobLog(job, "", fmt.Sprintf("带宽调优：后续文件分片并发调整为 %d，当前吞吐 %.1f Mbps，目标 %.1f Mbps", nextParallel, speed, configFloat(latestCfg, "target_mbps", 350)))
+					JobLog(job, "", fmt.Sprintf("带宽调优：后续文件分片并发调整为 %d，当前吞吐 %.1f Mbps，目标 %.1f Mbps", nextParallel, speed, configFloat(latestCfg, "target_mbps", 0)))
 				}
 				setBandwidthTuneStatus(BandwidthTuneStatus{
 					Enabled: enabled, TargetMbps: target, CurrentMbps: speed,

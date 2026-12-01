@@ -95,6 +95,8 @@ func NewS3CompatibleClient(p OSSParams) (*S3CompatibleClient, error) {
 	transport.TLSHandshakeTimeout = 10 * time.Second
 	transport.ResponseHeaderTimeout = 180 * time.Second
 	transport.ExpectContinueTimeout = time.Second
+	transport.WriteBufferSize = 64 * 1024
+	transport.ReadBufferSize = 32 * 1024
 
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds:        credentials.NewStaticV4(p.AK, p.SK, ""),
@@ -249,10 +251,7 @@ func (c *S3CompatibleClient) UploadFile(localPath, key string, size int64, _ str
 	if size < 0 {
 		return NewUploadError("本地文件大小无效: %s", localPath)
 	}
-	partSize := CalcAdaptivePartSize(size)
-	baseParallel := CurrentUploadParallel(c.params.Parallel)
-	maxParallel := max(baseParallel, configInt(ActiveCfg(), "max_parallel", 12))
-	parallel := CalcAdaptiveParallel(size, partSize, baseParallel, maxParallel)
+	plan := BuildUploadPartPlan(size, EffectiveAdaptiveMaxParallel())
 
 	var reported, progressReported int64
 	var progressMu sync.Mutex
@@ -292,8 +291,8 @@ func (c *S3CompatibleClient) UploadFile(localPath, key string, size int64, _ str
 		}
 
 		opts := minio.PutObjectOptions{
-			PartSize:             uint64(partSize),
-			NumThreads:            uint(parallel),
+			PartSize:             uint64(plan.PartSize),
+			NumThreads:            uint(plan.Parallel),
 			DisableContentSha256: true,
 			Progress:              &s3ProgressHook{onDelta: progress},
 		}

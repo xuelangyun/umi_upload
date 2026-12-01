@@ -194,6 +194,7 @@ func invalidateDatasetRowsCache() {
 	datasetRowsCache.body = nil
 	datasetRowsCache.etag = ""
 	datasetRowsCache.mu.Unlock()
+	NotifySSE()
 }
 
 func datasetRowsConfigKey(cfg map[string]string) string {

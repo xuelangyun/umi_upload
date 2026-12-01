@@ -1,6 +1,11 @@
 package umi
 
 import (
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -96,23 +101,63 @@ func TestCalcAdaptivePartSize(t *testing.T) {
 
 func TestCalcAdaptiveParallel(t *testing.T) {
 	mb := int64(1024 * 1024)
-	if got := CalcAdaptiveParallel(5*mb, PartSize, 4, 12); got != 1 {
+	if got := CalcAdaptiveParallel(5*mb, PartSize, 12); got != 1 {
 		t.Fatalf("below multipart threshold parallel = %d, want 1", got)
 	}
-	if got := CalcAdaptiveParallel(12*mb, 4*mb, 4, 12); got != 3 {
-		t.Fatalf("3-part parallel capped at partCount = %d, want 3", got)
+	if got := CalcAdaptiveParallel(12*mb, 4*mb, 12); got != 2 {
+		t.Fatalf("3-part stepped parallel = %d, want 2", got)
 	}
-	if got := CalcAdaptiveParallel(100*mb, 4*mb, 4, 12); got != 8 {
+	if got := CalcAdaptiveParallel(50*mb, 4*mb, 12); got != 4 {
+		t.Fatalf("13-part stepped parallel = %d, want 4", got)
+	}
+	if got := CalcAdaptiveParallel(100*mb, 4*mb, 12); got != 8 {
 		t.Fatalf("25-part stepped parallel = %d, want 8", got)
 	}
-	if got := CalcAdaptiveParallel(1400*mb, 4*mb, 4, 12); got != 10 {
+	if got := CalcAdaptiveParallel(1400*mb, 4*mb, 12); got != 10 {
 		t.Fatalf("350-part stepped parallel = %d, want 10", got)
 	}
-	if got := CalcAdaptiveParallel(2100*mb, 4*mb, 4, 12); got != 12 {
+	if got := CalcAdaptiveParallel(2100*mb, 4*mb, 12); got != 12 {
 		t.Fatalf("525-part stepped parallel = %d, want 12", got)
 	}
-	if got := CalcAdaptiveParallel(100*mb, 4*mb, 4, 6); got != 6 {
+	if got := CalcAdaptiveParallel(100*mb, 4*mb, 6); got != 6 {
 		t.Fatalf("clamped maxParallel = %d, want 6", got)
+	}
+}
+
+func TestBuildUploadPartPlanAndProgViewTelemetry(t *testing.T) {
+	mb := int64(1024 * 1024)
+	directPlan := BuildUploadPartPlan(4*mb, 12)
+	if directPlan.PartCount != 1 || directPlan.Parallel != 1 || directPlan.PartSize != 4*mb {
+		t.Fatalf("directPlan = %+v, want PartCount=1 Parallel=1 PartSize=4MiB", directPlan)
+	}
+	bigPlan := BuildUploadPartPlan(2*1024*mb, 12)
+	if bigPlan.PartSize != 21*mb || bigPlan.PartCount != 98 || bigPlan.Parallel != 8 {
+		t.Fatalf("2GiB plan = %+v, want PartSize=21MiB PartCount=98 Parallel=8", bigPlan)
+	}
+
+	job := &Job{ID: "job-part-tele", Action: "upload", Count: 1, TotalUnits: 1, T0: nowSec(), M: NewMeter()}
+	ctx := &JobContext{Parent: job}
+	doneSmall := BeginUploadPart(ctx, directPlan)
+	doneBig := BeginUploadPart(ctx, bigPlan)
+
+	view := ProgView(job)
+	if view["active_uploads"] != 2 || view["part_streams"] != 9 {
+		t.Fatalf("active telemetry = uploads:%v streams:%v, want 2/9", view["active_uploads"], view["part_streams"])
+	}
+	if view["part_size"] != 21*mb || view["part_count"] != 98 || view["part_parallel"] != 8 {
+		t.Fatalf("rep part = size:%v count:%v parallel:%v, want 21MiB/98/8", view["part_size"], view["part_count"], view["part_parallel"])
+	}
+
+	doneBig()
+	viewAfterBig := ProgView(job)
+	if viewAfterBig["active_uploads"] != 1 || viewAfterBig["part_count"] != 1 || viewAfterBig["part_parallel"] != 1 {
+		t.Fatalf("after big done telemetry = %v, want single-part fallback", viewAfterBig)
+	}
+
+	doneSmall()
+	viewIdle := ProgView(job)
+	if viewIdle["active_uploads"] != 0 || viewIdle["part_streams"] != 0 || viewIdle["part_size"] != int64(0) {
+		t.Fatalf("idle telemetry = %v, want zeroed part fields", viewIdle)
 	}
 }
 
@@ -128,7 +173,57 @@ func TestSharedAliyunUploadTransport(t *testing.T) {
 	if tr1.ResponseHeaderTimeout != 180*time.Second {
 		t.Fatalf("ResponseHeaderTimeout = %v, want 180s", tr1.ResponseHeaderTimeout)
 	}
+	if tr1.WriteBufferSize != 64*1024 || tr1.ReadBufferSize != 32*1024 {
+		t.Fatalf("unexpected buffer sizes: Write=%d Read=%d", tr1.WriteBufferSize, tr1.ReadBufferSize)
+	}
 	if tr1.ForceAttemptHTTP2 {
 		t.Fatal("ForceAttemptHTTP2 should be false to keep HTTP/1.1 multi-connection parallelism")
+	}
+}
+
+func TestIsNoSuchUploadAndClearCheckpoints(t *testing.T) {
+	if isNoSuchUpload(nil) {
+		t.Fatal("nil error must not match NoSuchUpload")
+	}
+	if !isNoSuchUpload(&oss.ServiceError{Code: "NoSuchUpload"}) {
+		t.Fatal("ServiceError NoSuchUpload should be detected")
+	}
+	if !isNoSuchUpload(errors.New("oss response status 404: NoSuchUpload")) {
+		t.Fatal("NoSuchUpload error text should be detected")
+	}
+	if isNoSuchUpload(errors.New("timeout")) {
+		t.Fatal("unrelated error must not match NoSuchUpload")
+	}
+
+	root := t.TempDir()
+	ckptDir := filepath.Join(root, "sub")
+	if err := os.MkdirAll(ckptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	localPath := filepath.Join(root, "video.mp4")
+	absPath, err := filepath.Abs(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := md5.Sum([]byte(absPath))
+	prefix := hex.EncodeToString(sum[:]) + "-"
+
+	stale1 := filepath.Join(ckptDir, prefix+"abc"+oss.CheckpointFileSuffixUploader)
+	stale2 := filepath.Join(root, prefix+"def"+oss.CheckpointFileSuffixUploader)
+	keep := filepath.Join(ckptDir, "other-keep"+oss.CheckpointFileSuffixUploader)
+	for _, p := range []string{stale1, stale2, keep} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	clearOSSUploadCheckpoints(localPath, ckptDir)
+	for _, removed := range []string{stale1, stale2} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected stale checkpoint %s to be removed", removed)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("unrelated checkpoint %s should be kept: %v", keep, err)
 	}
 }
