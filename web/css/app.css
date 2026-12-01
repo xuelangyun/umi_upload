@@ -457,3 +457,12 @@ button,select,.btn{touch-action:manipulation}
   .check input[type=checkbox]{width:18px;height:18px}
   td input[type=checkbox],th input[type=checkbox]{width:18px;height:18px}
 }
+
+/* 移动数据弹窗：拉宽弹窗，全部列单行不换行且紧凑显示 */
+#mm .dlg{width:min(1680px,96vw);max-height:92vh;padding:16px 18px}
+#mbody{max-height:68vh}
+#mbody table{font-size:12px}
+#mbody th{position:sticky;top:0;z-index:1}
+#mbody th,#mbody td{padding:5px 7px;white-space:nowrap}
+#mbody td:nth-child(6){font-family:var(--mono);font-size:11.5px}
+@media(max-width:640px){#mm .dlg{width:calc(100vw - 20px);max-height:94dvh}}
