@@ -80,10 +80,24 @@ function formatUploadPartInfo(prog) {
   };
 }
 
+let pendingHiddenJob = null;
+
 /* 进度卡片 + 日志。j = /api/state.job */
+/** 刷新任务进度与日志界面；页面处于后台标签页时暂缓 DOM 更新，切回前台时立即补刷 */
 function showJob(j) {
   if (!j) return;
+  if (typeof document !== 'undefined' && document.hidden) {
+    pendingHiddenJob = j;
+    return;
+  }
+  pendingHiddenJob = null;
   const p = j.prog, name = {upload: '上传', verify: '快速校验', verify_deep: '深度校验'}[j.action];
+  const log = $('lg'), onlyErrors = $('onlye')?.checked;
+  const nextLog = Array.isArray(j.log) ? j.log : [];
+  // 在任何 DOM 写入之前预先读取滚动位置，避免先写后读触发强制同步布局
+  const preReadAtBottom = log && (nextLog !== S.lastLogSource || onlyErrors !== S.lastLogOnly)
+    ? log.scrollTop + log.clientHeight >= log.scrollHeight - 10
+    : undefined;
   setPanelText('ptitle', (j.done ? '已完成 · ' : '') + name + ` · 完成 ${p.done_n}/${p.ds_n}` + (j.done ? '' : ` · 进行中 ${p.running}`) + ` · 成功 ${p.ok} 失败 ${p.fail}`);
   const pct = Math.max(0, Math.min(100, Number(p.pct || 0)));
   setPanelText('pct', pct.toFixed(1) + '%');
@@ -101,7 +115,7 @@ function showJob(j) {
   setPanelText('eta', hms(p.elapsed) + ' / ' + (p.eta != null ? hms(p.eta) : '—'));
   setPanelText('pl', j.done ? '已结束 · 平均速度 ' + sz(p.avg) + '/s'
     : `${p.phase}${p.running > 1 ? ` · ${p.running} 个数据集并发` : ''} · 哈希 ${p.total ? (100 * p.hashed / p.total).toFixed(0) : 0}% · ${p.file || p.name}` + (p.raw ? ` ｜ ${p.raw}` : ''));
-  renderLog(j.log);
+  renderLog(j.log, preReadAtBottom);
 }
 
 let pendingLogLines = null;
@@ -112,8 +126,15 @@ function getLogSelection() {
     : null;
 }
 
-// 日志被选中时暂缓 DOM 更新，避免 SSE 增量追加/清理节点打断文本选择和复制。
+// 日志被选中时暂缓 DOM 更新，页面切回可见时再立即补刷后台暂存的最新进度。
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && pendingHiddenJob) {
+      const nextJob = pendingHiddenJob;
+      pendingHiddenJob = null;
+      showJob(nextJob);
+    }
+  });
   document.addEventListener('selectionchange', () => {
     if (pendingLogLines === null) return;
     const selection = getLogSelection();
@@ -129,7 +150,8 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
-function renderLog(lines) {
+/** 增量渲染运行日志并按需保持自动滚动到底部（支持由调用方传入预读滚动位置） */
+function renderLog(lines, preReadAtBottom) {
   const log = $('lg'), onlyErrors = $('onlye').checked;
   const previous = S.lastLogSource || [], next = Array.isArray(lines) ? lines : [];
   if (next === S.lastLogSource && onlyErrors === S.lastLogOnly) return;
@@ -159,7 +181,7 @@ function renderLog(lines) {
     return fragment;
   };
 
-  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 10;
+  const atBottom = preReadAtBottom !== undefined ? preReadAtBottom : (log.scrollTop + log.clientHeight >= log.scrollHeight - 10);
   const sameMode = onlyErrors === S.lastLogOnly;
   let updatedIncrementally = false;
 

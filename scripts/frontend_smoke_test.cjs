@@ -595,3 +595,39 @@ test("speculation rules, LCP loading hints, tooltips, containment, and chunked y
   assert.ok(!css.includes("@keyframes st"));
   assert.ok(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8").includes("bar.style.transform"));
 });
+
+test("hidden tabs defer progress DOM updates until visibility returns", () => {
+  const listeners = {};
+  let hidden = true;
+  const bar = {style: {transform: ""}, parentNode: {classList: {contains: () => false, toggle() {}}}};
+  const lg = {scrollTop: 0, clientHeight: 100, scrollHeight: 100, children: [], replaceChildren() {}};
+  const onlye = {checked: false};
+  const nodes = {bar1: bar, lg, onlye, spdMetric: {title: ""}};
+  const getNode = id => nodes[id] || (nodes[id] = {textContent: "", style: {}, classList: {contains: () => false, toggle() {}}});
+
+  const context = vm.createContext({
+    document: {
+      get hidden() { return hidden; },
+      getElementById: getNode,
+      addEventListener(type, fn) { listeners[type] = fn; },
+      createDocumentFragment() { return {children: [], append(el) { this.children.push(el); }}; },
+      createElement() { return {className: "", textContent: ""}; },
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8"), context);
+
+  context.showJob({
+    action: "upload",
+    done: false,
+    log: [],
+    prog: {pct: 42.5, done_n: 0, ds_n: 1, running: 1, ok: 0, fail: 0, sent: 10, total: 20, elapsed: 1, files: 0, total_files: 1, fdone: 0, ftotal: 1, hashed: 0, speed: 100, avg: 100, name: "ds1"},
+  });
+  assert.equal(getNode("pct").textContent, "");
+  assert.equal(bar.style.transform, "");
+
+  hidden = false;
+  listeners.visibilitychange();
+  assert.equal(getNode("pct").textContent, "42.5%");
+  assert.equal(bar.style.transform, "scaleX(0.4250)");
+});
