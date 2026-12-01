@@ -20,7 +20,7 @@ const sessCell = r => isUmi(r)      // UMI_v3：点会话名预览视频（看�
 /* 数据列表的列：[表头, 排序字段(可空), 是否右对齐, 单元格函数(r) → <td>…] */
 const DATA_COLS = [
   ['格式', 'fmt', 0, r => `<td>${fmtTag(r.fmt)}</td>`],
-  ['类型', 'type', 0, r => `<td title="${esc(r.rel)}">${r.type === 'normal' ? '常规' : '标定'}${r.misplaced ? ' ' + tag('错放', 'bad', r.misplaced) : ''}${shortCal(r) ? ' ' + tag('<3分钟', 'wn', '时长不足 3 分钟，UMI_v3 的标定会话通常很短（仅提示）。点会话名看视频：画面里有二维码 = 标定') : ''}</td>`],
+  ['类型', 'type', 0, r => `<td title="${esc(r.rel)}">${esc(typeLabel(r.type))}${r.misplaced ? ' ' + tag('错放', 'bad', r.misplaced) : ''}${shortCal(r) ? ' ' + tag('<3分钟', 'wn', '时长不足 3 分钟，UMI_v3 的标定会话通常很短（仅提示）。点会话名看视频：画面里有二维码 = 标定') : ''}</td>`],
   ['设备', 'device', 0, r => `<td class="${r.dev_diff ? 'rm-bad' : ''}" title="${esc(r.dev_diff || (isUmi(r) ? '设备文件夹名，仅作参考（UMI_v3 的设备与设备SN 没有对应关系）' : '设备文件夹名（应为设备SN 后 4 位）'))}">${esc(r.device)}</td>`],
   ['设备SN', 'device_sn', 0, r => `<td>${esc(r.device_sn)}</td>`],
   ['房间', 'room', 0, r => roomCell(r.room, r.id, r.rel, r.room_bad, r.room_diff)],
@@ -43,7 +43,7 @@ const DATA_COLS = [
 /* 上传记录的列（数据来自 /api/uploads，按「采集时间」倒序；采集日期取自 rel，目录日期≠采集日期的行整行标黄）：[表头, 是否右对齐, 单元格函数(h, 日期不一致, 采集日期)] */
 const REC_COLS = [
   ['采集时间', 0, h => `<td title="登记时间 ${esc(h.created_at)}">${esc(h.start_time)}</td>`], ['状态', 0, h => `<td>${tag(h.status, cls(h.status), h.error)}</td>`],
-  ['类型', 0, h => `<td>${h.type === 'normal' ? '常规' : '标定'}</td>`], ['格式', 0, h => `<td>${fmtTag(h.fmt)}</td>`], ['设备', 0, h => `<td>${esc(h.device)}</td>`], ['设备SN', 0, h => `<td>${esc(h.device_sn)}</td>`],
+  ['类型', 0, h => `<td>${esc(typeLabel(h.type))}</td>`], ['格式', 0, h => `<td>${fmtTag(h.fmt)}</td>`], ['设备', 0, h => `<td>${esc(h.device)}</td>`], ['设备SN', 0, h => `<td>${esc(h.device_sn)}</td>`],
   ['房间', 0, h => roomCell(h.room, '', h.rel, roomBad(h.room) ? '房间不是 3 位格式，应为 PRT_XX_room002' : '', '')],
   ['目录日期', 0, (h, dw) => `<td class="${dw ? 'dwc' : ''}" title="${dw ? '目录日期与 session 日期不一致' : ''}">${esc(h.dir_date)}</td>`],
   ['采集日期', 0, (h, dw, cp) => `<td class="${dw ? 'dwc' : ''}">${cp}</td>`],
@@ -53,7 +53,7 @@ const REC_COLS = [
   ['文件数', 1, h => `<td class="n">${h.files}</td>`], ['方式', 0, h => `<td>${esc(h.method)}</td>`], ['耗时(s)', 1, h => `<td class="n">${h.elapsed}</td>`],
   ['平均速度', 1, h => `<td class="n">${h.avg_speed ? sz(h.avg_speed) + '/s' : '—'}</td>`], ['登记时间', 0, h => `<td class="muted">${esc(h.created_at)}</td>`],
   ['OSS 相对路径', 0, h => pathCell(h.rel)], ['OSS 全路径', 0, h => pathCell(h.oss_url)],
-  ['manifest.json', 0, h => pathCell(h.oss_url + 'manifest.json')], ['_READY', 0, h => pathCell(h.oss_url + '_READY')],
+  ['manifest.json', 0, h => isManagedType(h.type) ? pathCell(h.oss_url + 'manifest.json') : '<td><span class="muted">—</span></td>'], ['_READY', 0, h => isManagedType(h.type) ? pathCell(h.oss_url + '_READY') : '<td><span class="muted">—</span></td>'],
 ];
 
 const emptyRow = (n, msg) => `<tbody><tr><td class="empty" colspan="${n}">${msg}</td></tr></tbody>`;
@@ -86,14 +86,15 @@ function renderFmtSeg() {
   const el = $('fmtSeg'); if (el.innerHTML !== html) el.innerHTML = html;
 }
 
-/* 标定整理按钮（两种格式各有各的方式）：ISuit-V3 自动判定错放（N=被判定为标定的常规会话）；UMI_v3 手动：移动勾选的会话（先点会话名看视频） */
+/* 标定整理按钮（两种格式各有各的方式）：ISuit-V3 自动判定错放及 *_MK 设备目录；UMI_v3 手动：移动勾选的会话（先点会话名看视频） */
 function renderMoveBtns() {
   const {stats} = datasetOverview(), f = S.F.fmt || '';
   const selected = getSelectionStats();
-  const hasI = stats.isuit > 0 && f !== 'umi_v3', hasU = stats.umi_v3 > 0 && f !== 'isuit';
+  const mkCount = S.mkMoveCount || 0, autoCount = stats.misplaced + mkCount;
+  const hasI = (stats.isuit > 0 || mkCount > 0) && f !== 'umi_v3', hasU = stats.umi_v3 > 0 && f !== 'isuit';
   const uN = selected.umiNormal, uC = selected.umiCalibration;
   $('mvGrp').hidden = S.view !== 1 || !(hasI || hasU); $('mvBtn').hidden = !hasI; $('umvBtn').hidden = !hasU; $('mvBackBtn').hidden = !hasU;
-  $('mvBtn').textContent = 'ISuit 自动' + (stats.misplaced ? ` (${stats.misplaced})` : ''); $('umvBtn').textContent = 'UMI 移到标定' + (uN ? ` (${uN})` : ''); $('mvBackBtn').textContent = 'UMI 移回常规' + (uC ? ` (${uC})` : '');
+  $('mvBtn').textContent = 'ISuit 自动' + (autoCount ? ` (${autoCount})` : ''); $('umvBtn').textContent = 'UMI 移到标定' + (uN ? ` (${uN})` : ''); $('mvBackBtn').textContent = 'UMI 移回常规' + (uC ? ` (${uC})` : '');
 }
 
 function shouldRenderTable(view, rows, page, pageSize, selectionVersion = 0) {

@@ -701,49 +701,52 @@ func DoUpload(ctx *JobContext, oss OSSClient, rec *DatasetRecord, ds *DatasetMet
 	ctx.Prog.Phase = "检查远端"
 	PL.Unlock()
 
-	ex, err := RemoteCommit(oss, raw)
-	if err != nil {
-		return "", "", 0, err
-	}
-	if ex != nil {
-		// A committed dataset is reusable only when its identity, inventory,
-		// sizes, and local content hashes all match the remote manifest. Size
-		// equality alone can incorrectly accept replaced files.
-		if ex.Manifest.DatasetID != ds.Name ||
-			ex.Manifest.CaptureDate != ds.CaptureDate ||
-			ex.Manifest.DatasetType != ds.Type {
-			return "", "", 0, NewUploadError("同一路径已提交过其他数据集，拒绝覆盖: %s", raw)
-		}
-
-		localFiles, hashErr := Snapshot(ds.Source, 8, ctx)
-		if hashErr != nil {
-			return "", "", 0, hashErr
-		}
-		remoteFiles := make(map[string]ManifestFile, len(ex.Manifest.Files))
-		for _, file := range ex.Manifest.Files {
-			remoteFiles[file.Path] = file
-		}
-		sameContent := len(ex.Manifest.Files) == len(localFiles)
-		if sameContent {
-			for _, local := range localFiles {
-				remote, ok := remoteFiles[local.Path]
-				if !ok || remote.Size != local.Size || remote.SHA256 != local.SHA256 {
-					sameContent = false
-					break
-				}
-			}
-		}
-		if !sameContent {
-			return "", "", 0, NewUploadError("同一路径已提交过不同内容，拒绝覆盖: %s", raw)
-		}
-		if err := VerifyInventory(oss, raw, localFiles); err != nil {
+	managed := IsManagedType(ds.Type)
+	if managed {
+		ex, err := RemoteCommit(oss, raw)
+		if err != nil {
 			return "", "", 0, err
 		}
-		CtxLog(ctx, "   远端清单中的 SHA-256 与本地一致，跳过上传")
-		if err := os.RemoveAll(CkptRoot(ds)); err != nil {
-			CtxLog(ctx, "   ⚠ 清理已完成任务的 checkpoint 失败："+truncateStr(err.Error(), 300))
+		if ex != nil {
+			// A committed dataset is reusable only when its identity, inventory,
+			// sizes, and local content hashes all match the remote manifest. Size
+			// equality alone can incorrectly accept replaced files.
+			if ex.Manifest.DatasetID != ds.Name ||
+				ex.Manifest.CaptureDate != ds.CaptureDate ||
+				ex.Manifest.DatasetType != ds.Type {
+				return "", "", 0, NewUploadError("同一路径已提交过其他数据集，拒绝覆盖: %s", raw)
+			}
+
+			localFiles, hashErr := Snapshot(ds.Source, 8, ctx)
+			if hashErr != nil {
+				return "", "", 0, hashErr
+			}
+			remoteFiles := make(map[string]ManifestFile, len(ex.Manifest.Files))
+			for _, file := range ex.Manifest.Files {
+				remoteFiles[file.Path] = file
+			}
+			sameContent := len(ex.Manifest.Files) == len(localFiles)
+			if sameContent {
+				for _, local := range localFiles {
+					remote, ok := remoteFiles[local.Path]
+					if !ok || remote.Size != local.Size || remote.SHA256 != local.SHA256 {
+						sameContent = false
+						break
+					}
+				}
+			}
+			if !sameContent {
+				return "", "", 0, NewUploadError("同一路径已提交过不同内容，拒绝覆盖: %s", raw)
+			}
+			if err := VerifyInventory(oss, raw, localFiles); err != nil {
+				return "", "", 0, err
+			}
+			CtxLog(ctx, "   远端清单中的 SHA-256 与本地一致，跳过上传")
+			if err := os.RemoveAll(CkptRoot(ds)); err != nil {
+				CtxLog(ctx, "   ⚠ 清理已完成任务的 checkpoint 失败："+truncateStr(err.Error(), 300))
+			}
+			return "已存在", ex.Manifest.Revision, len(inv), nil
 		}
-		return "已存在", ex.Manifest.Revision, len(inv), nil
 	}
 
 	// Persistent breakpoint resume check (umi_ckpt/). Do not continue with a
@@ -782,6 +785,20 @@ func DoUpload(ctx *JobContext, oss OSSClient, rec *DatasetRecord, ds *DatasetMet
 	files, err := UploadOrdered(ctx, oss, ds, inv, c, ckptSub, skipRemote)
 	if err != nil {
 		return "", "", 0, err
+	}
+
+	if !managed {
+		PL.Lock()
+		ctx.Prog.Phase = "复核远端文件列表"
+		PL.Unlock()
+		if err := VerifyInventory(oss, raw, files); err != nil {
+			return "", "", 0, err
+		}
+		CtxLog(ctx, "   非托管类型（"+ds.Type+"）：文件列表复核一致，按规范不写入 manifest.json 与 _READY")
+		if err := os.RemoveAll(ckRoot); err != nil {
+			CtxLog(ctx, "   ⚠ 上传已完成，但清理 checkpoint 失败："+truncateStr(err.Error(), 300))
+		}
+		return "成功", "", len(files), nil
 	}
 
 	PL.Lock()

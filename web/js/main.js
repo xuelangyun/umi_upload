@@ -202,7 +202,7 @@ async function poll() {
 function applyFullState(s, was) {
   if (S.stopped || !s || !s.scan) return;
   S.loaded = true; S.lastFull = Date.now();
-  S.D = s.datasets || []; S.PR = s.problems || []; S.roots = s.roots || [];
+  S.D = s.datasets || []; S.PR = s.problems || []; S.roots = s.roots || []; S.mkMoveCount = Number(s.mk_move_count || 0);
   S.busy = !!(s.job && !s.job.done); S.scanning = !!s.scan.running;
   if (S.sel.size) pruneSelection(datasetOverview().byId);
   renderControls(s); renderBuckets(s); renderNotice(s.notice); renderRoots(S.roots);

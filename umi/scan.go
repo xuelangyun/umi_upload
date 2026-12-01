@@ -18,7 +18,11 @@ import (
 	"time"
 )
 
-const CalMaxSec = 180.0
+const (
+	CalMaxSec            = 180.0
+	misplacedMKUMIPrefix = "MK_UMI 数据放在 umi_normal："
+	misplacedCalibPrefix = "标定数据放在 umi_normal："
+)
 
 var (
 	reHeadTime  = regexp.MustCompile(`(?m)(?:^|\s)head_time:\s*([\d.]+)`)
@@ -497,6 +501,12 @@ func localPRTFromParts(prefix string, parts []string, src string) (string, strin
 			return parts[i], joinPathComponents(prefix, parts[:i+1], src)
 		}
 	}
+	for i := len(parts) - 2; i >= 0; i-- {
+		if m := PRTContainRe.FindStringSubmatch(parts[i]); m != nil {
+			norm := fmt.Sprintf("PRT_%s_room%s", strings.ToUpper(m[1]), m[2])
+			return norm, joinPathComponents(prefix, parts[:i+1], src)
+		}
+	}
 	if len(parts) >= 1 {
 		return "", joinPathComponents(prefix, parts[:len(parts)-1], src)
 	}
@@ -514,7 +524,7 @@ func deviceDirFromParts(parts []string) string {
 		if _, isTypeDir := localDirMap[strings.ToLower(parts[i])]; isTypeDir {
 			if i+1 < len(parts)-1 {
 				cand := parts[i+1]
-				if reDirDate8.MatchString(cand) || PRTRe.MatchString(cand) {
+				if _, isDate := isDateDirName(cand); isDate || PRTRe.MatchString(cand) || PRTContainRe.MatchString(cand) {
 					return ""
 				}
 				return cand
@@ -582,6 +592,30 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 	if prev != nil && sig != "" && prev.Sig == sig {
 		rec = *prev
 		rec.Cached = true
+	} else if ds.Type == "MK_MK" {
+		statsStarted := time.Now()
+		st := statsWithEntries(src, ds.Name, false, rootEntries)
+		statsElapsed = time.Since(statsStarted)
+		if AppCtx.Err() != nil {
+			return nil
+		}
+		task := ""
+		startStr := ""
+		if m := MKSessionRe.FindStringSubmatch(ds.Name); m != nil {
+			if t, terr := time.ParseInLocation("20060102150405", m[1]+m[2], TZ); terr == nil {
+				startStr = t.Format("2006-01-02 15:04:05")
+			}
+			if len(ds.Name) > 16 && ds.Name[15] == '_' {
+				task = ds.Name[16:]
+			}
+		}
+		rec = DatasetRecord{
+			Task:   task,
+			Slices: 0,
+			Size:   st.Size,
+			Start:  startStr,
+			Cached: false,
+		}
 	} else {
 		confStarted := time.Now()
 		conf := ReadConf(src, fmtName)
@@ -634,8 +668,15 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 		reasons := CalibReasons(st.Duration, st.Slices, task, declared)
 		misplaced := ""
 		if fmtName != "umi_v3" {
-			if ds.Type == "normal" && len(reasons) > 0 {
-				misplaced = "标定数据放在 umi_normal：" + strings.Join(reasons, "；")
+			if ds.Type == "normal" {
+				// 显式标定优先，其次判定任务名含 UMI 移入 MK_UMI，最后再按时长等条件判定为标定。
+				if strings.Contains(task, "标定") || declared != "" {
+					misplaced = misplacedCalibPrefix + strings.Join(reasons, "；")
+				} else if strings.Contains(strings.ToUpper(task), "UMI") {
+					misplaced = misplacedMKUMIPrefix + "任务名含「UMI」"
+				} else if len(reasons) > 0 {
+					misplaced = misplacedCalibPrefix + strings.Join(reasons, "；")
+				}
 			} else if ds.Type == "calibration" && len(reasons) == 0 {
 				misplaced = "常规数据放在 umi_calibration"
 			}
@@ -667,7 +708,7 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 	pathPrefix, parts := splitPathComponents(src)
 	prtLocal, prtDir := localPRTFromParts(pathPrefix, parts, src)
 	dev := deviceDirFromParts(parts)
-	if dev == "" && fmtName != "umi_v3" {
+	if dev == "" && fmtName != "umi_v3" && ds.Type != "MK_MK" {
 		if len(rec.DeviceSN) >= 4 {
 			dev = rec.DeviceSN[len(rec.DeviceSN)-4:]
 		} else {
@@ -679,6 +720,10 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 	for _, p := range parts {
 		if reDirDate8.MatchString(p) {
 			dirDate = p
+			break
+		}
+		if d, ok := isDateDirName(p); ok {
+			dirDate = strings.ReplaceAll(d, "-", "")
 			break
 		}
 	}
@@ -862,6 +907,7 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 
 	var routes []RouteSpec
+	var normalDirs []string
 	findStarted := time.Now()
 	for i, r := range roots {
 		if AppCtx.Err() != nil {
@@ -876,10 +922,13 @@ func RunScan(opts ScanOpts, roots []string) {
 			found = FindDirs(r, 3)
 		}
 		if len(found) == 0 {
-			problems = append(problems, fmt.Sprintf("%s 下（3 层内）没有 umi_normal / umi_calibration", r))
+			problems = append(problems, fmt.Sprintf("%s 下（3 层内）没有 umi_normal / umi_calibration / MK_UMI / MK_MK", r))
 			continue
 		}
 		for _, fd := range found {
+			if fd.Type == "normal" {
+				normalDirs = append(normalDirs, fd.Path)
+			}
 			rs := RouteSpec{Type: fd.Type, Path: fd.Path}
 			if hasOv {
 				rs.City = city
@@ -988,10 +1037,13 @@ func RunScan(opts ScanOpts, roots []string) {
 		problems = append(problems, fmt.Sprintf("界面城市/房间覆盖了 %d 个数据集的 PRT（OSS 路径与本地目录名不同，列表里已标出）。要让路径跟随文件夹名，请清空城市/房间后重新扫描", over))
 	}
 
+	misplacedMKDirs := FindMisplacedMKDirsInNormalDirs(normalDirs)
 	allProbs := append(append([]string{}, problems...), discProbs...)
 	PL.Lock()
 	Datasets = seen
 	Problems = allProbs
+	MisplacedMKDirs = misplacedMKDirs
+	LastScanOpts = opts
 	PL.Unlock()
 
 	saveStarted := time.Now()

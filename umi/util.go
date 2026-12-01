@@ -21,9 +21,8 @@ var (
 	reNonDig  = regexp.MustCompile(`\D`)
 )
 
-// PadRoom zero-pads 1- or 2-digit room numbers to 3 digits (PRT_WX_room2 -> PRT_WX_room002).
-func PadRoom(rel string) string {
-	return rePadRoom.ReplaceAllStringFunc(rel, func(m string) string {
+func padRoomSegment(seg string) string {
+	return rePadRoom.ReplaceAllStringFunc(seg, func(m string) string {
 		sub := rePadRoom.FindStringSubmatch(m)
 		if len(sub) != 4 {
 			return m
@@ -34,6 +33,19 @@ func PadRoom(rel string) string {
 		}
 		return sub[1] + num + sub[3]
 	})
+}
+
+// PadRoom 将相对路径中的房间段（或单独房间名）补零为 3 位数字（如 PRT_WX_room2 -> PRT_WX_room002）。
+// 当 rel 含斜杠时仅对第 2 段房间目录补零，避免误改 MK_MK 原始子目录名。
+func PadRoom(rel string) string {
+	if !strings.Contains(rel, "/") {
+		return padRoomSegment(rel)
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) >= 2 {
+		parts[1] = padRoomSegment(parts[1])
+	}
+	return strings.Join(parts, "/")
 }
 
 // ReadText reads a text file trying UTF-8 -> GB18030 -> Latin-1.
@@ -91,6 +103,24 @@ func CapOf(name string) (string, error) {
 	return capDate, nil
 }
 
+// CapOfRel 从相对路径提取采集日期（YYYY-MM-DD），兼容 ISuit-V3、UMI_v3 与 MK_MK 路径。
+// 参数 rel 为 OSS 相对路径，返回标准化日期或格式错误。
+func CapOfRel(rel string) (string, error) {
+	trimmed := strings.Trim(rel, "/")
+	parts := strings.Split(trimmed, "/")
+	name := ""
+	if len(parts) > 0 {
+		name = parts[len(parts)-1]
+	}
+	if capDate := SessionDate(name, ""); capDate != "" {
+		return capDate, nil
+	}
+	if capDate := MKDateOfRel(trimmed); capDate != "" {
+		return capDate, nil
+	}
+	return "", NewUploadError("会话目录名 %s 不是 ISuit-V3_xxx_日期-时间 或 UMI_v3_日期_时间 格式，请重新扫描", name)
+}
+
 func BucketFor(fmtName string, cfg map[string]string) string {
 	if cfg == nil {
 		cfg = ActiveCfg()
@@ -107,10 +137,12 @@ func BucketFor(fmtName string, cfg map[string]string) string {
 	return SDKDefaults["bucket"]
 }
 
+// FullURI 根据相对路径和存储配置生成完整 OSS URI，支持 ISuit-V3、UMI_v3、MK_UMI 与 MK_MK。
+// 参数 rel 为 OSS 相对路径，cfg 为配置映射，返回以斜杠结尾的 oss:// 地址。
 func FullURI(rel string, cfg map[string]string) (string, error) {
-	parts := strings.Split(rel, "/")
+	parts := strings.Split(strings.Trim(rel, "/"), "/")
 	name := parts[len(parts)-1]
-	capDate, err := CapOf(name)
+	capDate, err := CapOfRel(rel)
 	if err != nil {
 		return "", err
 	}
@@ -137,21 +169,41 @@ type DatasetMeta struct {
 	entries []os.DirEntry
 }
 
+// MakeDS 从数据集记录构造上传/校验使用的元数据对象。
+// 参数 rec 为数据集记录，cfg 为存储配置，返回组装后的 DatasetMeta。
 func MakeDS(rec *DatasetRecord, cfg map[string]string) (*DatasetMeta, error) {
 	if cfg == nil {
 		cfg = ActiveCfg()
 	}
 	fmtName := FmtOfName(rec.Name)
-	if fmtName == "" {
+	conf := ""
+	if rec.Type == "MK_MK" {
 		fmtName = "isuit"
+	} else {
+		if fmtName == "" {
+			fmtName = "isuit"
+		}
+		conf = Formats[fmtName].Conf
 	}
-	capDate, err := CapOf(rec.Name)
+	capDate, err := CapOfRel(rec.Rel)
 	if err != nil {
-		return nil, err
+		if rec.Type == "MK_MK" && rec.CapDate != "" {
+			capDate = rec.CapDate
+		} else {
+			return nil, err
+		}
 	}
 	rawURI, err := FullURI(rec.Rel, cfg)
 	if err != nil {
-		return nil, err
+		if rec.Type == "MK_MK" && capDate != "" {
+			yymmdd, derr := ToYYMMDD(capDate)
+			if derr != nil {
+				return nil, derr
+			}
+			rawURI = fmt.Sprintf("oss://%s/raw_data/raw_data_%s/%s/", BucketFor(fmtName, cfg), yymmdd, rec.Rel)
+		} else {
+			return nil, err
+		}
 	}
 	return &DatasetMeta{
 		Source:      rec.Source,
@@ -161,11 +213,11 @@ func MakeDS(rec *DatasetRecord, cfg map[string]string) (*DatasetMeta, error) {
 		RawURI:      rawURI,
 		Fmt:         fmtName,
 		Bucket:      BucketFor(fmtName, cfg),
-		Conf:        Formats[fmtName].Conf,
+		Conf:        conf,
 	}, nil
 }
 
-// TagOf returns the short time suffix used in concurrent upload log lines (6 chars for UMI_v3, 8 chars for ISuit-V3).
+// TagOf 返回并发上传日志行中的短时间后缀（UMI_v3 与 MK_MK 取 6 位时间，ISuit-V3 取末尾 8 个字符）。
 func TagOf(name string) string {
 	if UmiV3Re.MatchString(name) {
 		if len(name) >= 6 {
@@ -173,8 +225,12 @@ func TagOf(name string) string {
 		}
 		return name
 	}
-	if len(name) >= 8 {
-		return name[len(name)-8:]
+	if m := MKSessionRe.FindStringSubmatch(name); m != nil {
+		return m[2]
+	}
+	runes := []rune(name)
+	if len(runes) >= 8 {
+		return string(runes[len(runes)-8:])
 	}
 	return name
 }

@@ -21,11 +21,47 @@ var TZ = time.FixedZone("CST", 8*3600)
 var LocalDirs = map[string][]string{
 	"normal":      {"umi_normal", "umi_noraml"}, // umi_noraml kept for legacy typo compatibility
 	"calibration": {"umi_calibration"},
+	"MK_UMI":      {"MK_UMI"},
+	"MK_MK":       {"MK_MK"},
 }
 
 var TypeSubdir = map[string]string{
 	"normal":      "umi_normal",
 	"calibration": "umi_calibration",
+	"MK_UMI":      "mech_umi",
+	"MK_MK":       "mech_mind",
+}
+
+// LocalTargetDir 返回目标类型对应的标准本地顶层目录名。
+// 参数 typ 为数据类型，返回本地目录名（取 LocalDirs 首项，未配置时回退 TypeSubdir）。
+func LocalTargetDir(typ string) string {
+	if dirs := LocalDirs[typ]; len(dirs) > 0 {
+		return dirs[0]
+	}
+	return TypeSubdir[typ]
+}
+
+// IsManagedType 判断数据类型是否受处理管线托管（提交 manifest.json 与 _READY）。
+// 参数 typ 为数据类型，仅 MK_MK 与 MK_UMI 为非托管直传类型，其余默认受管线托管。
+func IsManagedType(typ string) bool {
+	return typ != "MK_MK" && typ != "MK_UMI"
+}
+
+// TypeLabelCN 返回数据类型的界面展示名称。
+// 参数 typ 为数据类型，返回中文或规范类型标识。
+func TypeLabelCN(typ string) string {
+	switch typ {
+	case "normal":
+		return "常规"
+	case "calibration":
+		return "标定"
+	case "MK_UMI":
+		return "MK_UMI"
+	case "MK_MK":
+		return "MK_MK"
+	default:
+		return typ
+	}
 }
 
 var SkipDirs = map[string]bool{
@@ -117,9 +153,11 @@ var (
 	StartMu  sync.Mutex // Serializes starting scan / upload / verify / move
 	MovingMu sync.Mutex // Held while directory move is in progress
 
-	Datasets = map[string]*DatasetRecord{} // id -> DatasetRecord
-	Problems = []string{}
-	Scan     = ScanState{}
+	Datasets        = map[string]*DatasetRecord{} // id -> DatasetRecord
+	Problems        = []string{}
+	MisplacedMKDirs = []string{} // umi_normal 下以 _MK 结尾、待移入 MK_MK 的设备目录路径列表
+	LastScanOpts    = ScanOpts{} // 最近一次扫描参数，用于移动 _MK 设备目录后增量发现数据集
+	Scan            = ScanState{}
 	Jobs     = map[string]*Job{}
 	CurJob   *JobContext
 	Moving   bool

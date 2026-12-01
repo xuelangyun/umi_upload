@@ -74,7 +74,7 @@
   <span class="grow"></span>
   <label class="check"><input type="checkbox" id="force"> 含已上传</label>
   <span class="grp" id="mvGrp" hidden><span class="grp-l">标定整理</span>
-    <button class="btn act small" id="mvBtn" data-act="openMove" title="ISuit-V3：把 umi_normal 下被判定为标定的数据（时长 &lt; 3 分钟 / 任务名含「标定」）自动列出，确认后移到 umi_calibration 对应目录" hidden>ISuit 自动</button>
+    <button class="btn act small" id="mvBtn" data-act="openMove" title="ISuit-V3：自动列出 umi_normal 下需要整理的目录（标定 → umi_calibration、任务名含 UMI → MK_UMI、以 _MK 结尾的设备目录 → MK_MK），确认后同盘改名移动" hidden>ISuit 自动</button>
     <button class="btn act small" id="umvBtn" data-act="openMove" data-to="calibration" title="UMI_v3：先点会话名看视频（画面里有二维码 = 标定），勾选后移到 umi_calibration" hidden>UMI 移到标定</button>
     <button class="btn act small" id="mvBackBtn" data-act="openMove" data-to="normal" title="UMI_v3：把勾选的标定会话移回 umi_normal（选错了可以改回来）" hidden>UMI 移回常规</button></span>
   <button class="btn act" data-act="run" data-a="verify">快速校验</button>
@@ -83,7 +83,7 @@
 </div>
 
 <div class="filters-wrap"><div class="filters" id="flt">
-  <select id="ft" aria-label="数据类型筛选"><option value="">全部类型</option><option value="normal">常规</option><option value="calibration">标定</option></select><input id="fdurMin" type="number" min="0" step="0.1" inputmode="decimal" aria-label="最短时长（分钟）" placeholder="最短(分)" title="时长下限，单位：分钟；留空不限" class="duration-input"><input id="fdurMax" type="number" min="0" step="0.1" inputmode="decimal" aria-label="最长时长（分钟）" placeholder="最长(分)" title="时长上限，单位：分钟；留空不限" class="duration-input">
+  <select id="ft" aria-label="数据类型筛选"><option value="">全部类型</option><option value="normal">常规</option><option value="calibration">标定</option><option value="MK_UMI">MK_UMI</option><option value="MK_MK">MK_MK</option></select><input id="fdurMin" type="number" min="0" step="0.1" inputmode="decimal" aria-label="最短时长（分钟）" placeholder="最短(分)" title="时长下限，单位：分钟；留空不限" class="duration-input"><input id="fdurMax" type="number" min="0" step="0.1" inputmode="decimal" aria-label="最长时长（分钟）" placeholder="最长(分)" title="时长上限，单位：分钟；留空不限" class="duration-input">
   <select id="fs" aria-label="状态筛选"></select><select id="fd" aria-label="设备筛选"></select><select id="fe" aria-label="采集日期筛选" title="采集日期（session 目录名里的日期）"></select><select id="fo" aria-label="人员筛选"></select>
   <input id="fk" aria-label="任务名筛选" placeholder="任务名"><input id="fc" aria-label="地点筛选" placeholder="地点">
   <input id="q" aria-label="关键字筛选" placeholder="关键字（会话目录/本地路径/任务/人员/地点/设备/SN；空格分隔多个词）">
@@ -111,8 +111,8 @@
 <div class="modal" id="mg" role="dialog" aria-modal="true" aria-labelledby="mgTitle"><div class="dlg wide"><h3 id="mgTitle">累计采集时长明细</h3><div class="muted" id="gscope"></div><div id="gbody" class="gbody"></div>
   <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mg">关闭</button></div></div></div>
 
-<div class="modal" id="mm" role="dialog" aria-modal="true" aria-labelledby="mmTitle"><div class="dlg wide xl"><h3 id="mmTitle">移动错放的标定数据</h3>
-  <div class="muted" id="mmDesc">umi_normal 下被判定为标定（时长 &lt; 3 分钟 / 任务名含「标定」/ 采集配置声明为标定）的会话，移动到 umi_calibration 的同层级目录。只做改名移动，不复制、不覆盖。</div>
+<div class="modal" id="mm" role="dialog" aria-modal="true" aria-labelledby="mmTitle"><div class="dlg wide xl"><h3 id="mmTitle">整理错放数据（ISuit-V3）</h3>
+  <div class="muted" id="mmDesc">umi_normal 下被判定需要整理的会话与设备目录（标定 → umi_calibration；任务名含 UMI → MK_UMI；以 _MK 结尾的设备目录 → MK_MK）。只做改名移动，不复制、不覆盖。</div>
   <div id="mbody" class="gbody"></div><div id="mres" class="mres"></div>
   <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mm">关闭</button><button class="btn primary" id="mgo" data-act="doMove">移动选中</button></div></div></div>
 

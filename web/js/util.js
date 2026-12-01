@@ -26,6 +26,7 @@ const S = {
   buckets: {}, formats: {},   // 两种数据格式各自的桶 {isuit: 'hw-upload', umi_v3: 'prt-huawei'} / 格式名（/api/state）；会话格式由目录名决定，每行 r.fmt
   loaded: false, lastFull: 0,   // 最近一次完整状态快照
   roots: [], jobID: '', jobLog: [], events: null, liveRefresh: false, sseFallbackTimer: null,
+  mkMoveCount: 0,
   pollPromise: null, pollAgain: false, datasetETag: '', datasetVersion: 0,
   datasetRefreshTarget: 0, datasetRefreshPromise: null,
   datasetRetryTimer: null, datasetRetryDelay: 1000,
@@ -37,18 +38,35 @@ const OK_SET = ['一致', '已上传', '成功', '已存在', 'done'], BAD_SET =
 const cls = s => OK_SET.includes(s) ? 'ok' : BAD_SET.includes(s) ? 'bad' : s === '未上传' ? '' : 'wn';
 const tag = (text, c, title) => `<span class="tag ${c ?? cls(text)}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 
+/* 数据类型显示名与托管判定（仅 MK_UMI / MK_MK 不提交 manifest.json 与 _READY） */
+const TYPE_LABEL = {normal: '常规', calibration: '标定', MK_UMI: 'MK_UMI', MK_MK: 'MK_MK'};
+const typeLabel = t => TYPE_LABEL[t] || t || '';
+const isManagedType = t => t !== 'MK_MK' && t !== 'MK_UMI';
+
 /* session 目录名里的日期（采集日期）与所在日期文件夹（归档日期）是否不一致 */
 const roomBad = room => !!room && !/^PRT_[A-Za-z]+_room\d{3}$/.test(room);     // 房间目录不是 PRT_WX_room002（3 位）格式
 const hasWarn = r => !!(r.date_warn || r.room_diff || r.room_bad || r.dev_diff);       // 数据行有任何提示
 const isUmi = r => r.fmt === 'umi_v3';                                      // UMI_v3 会话：标定要看视频（二维码）后手动移动；ISuit-V3 自动判定
 const fmtTag = f => tag(S.formats[f] || f, 'f-' + (f === 'umi_v3' ? 'umi' : 'isuit'), `会话格式 ${S.formats[f] || f} → 桶 ${S.buckets[f] || ''}`);
 const shortCal = r => isUmi(r) && r.type === 'normal' && r.duration > 0 && r.duration < 180;   // UMI_v3：时长 < 3 分钟，很可能是标定（仅提示，不自动判定）
-const movable = r => r.type === 'normal' && !!r.misplaced;                // umi_normal 下被判定为标定的数据（可「移到标定」）
+const movable = r => r.type === 'normal' && !!r.misplaced;                // umi_normal 下被判定需要整理的数据
 const rowWarn = r => !!(r.date_warn || r.room_diff);                      // 整行标黄：日期不一致 / 房间被覆盖
-/* 采集日期：取会话目录名里的日期。ISuit-V3_YYYY-MM-DD-HH-MM-SS（桶 hw-upload）与 UMI_v3_YYYYMMDD_HHMMSS（桶 prt-huawei）两种命名都认 */
+/* 采集日期：取会话目录名或 MK_MK 路径里的日期。支持 ISuit-V3、UMI_v3 与 MK_MK 三种命名 */
 const capOf = rel => {
-  const n = String(rel).split('/').pop(), a = n.match(/_(\d{4}-\d{2}-\d{2})-\d{2}-\d{2}-\d{2}$/), u = n.match(/^UMI_v3_(\d{4})(\d{2})(\d{2})_\d{6}$/);
-  return a ? a[1] : u ? `${u[1]}-${u[2]}-${u[3]}` : '';
+  const parts = String(rel).split('/').filter(Boolean);
+  const n = parts[parts.length - 1] || '';
+  const a = n.match(/_(\d{4}-\d{2}-\d{2})-\d{2}-\d{2}-\d{2}$/), u = n.match(/^UMI_v3_(\d{4})(\d{2})(\d{2})_\d{6}$/);
+  if (a) return a[1];
+  if (u) return `${u[1]}-${u[2]}-${u[3]}`;
+  const mk = n.match(/^(\d{4})(\d{2})(\d{2})_\d{6}(?:_.*)?$/);
+  if (mk) return `${mk[1]}-${mk[2]}-${mk[3]}`;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const d1 = parts[i].match(/^(\d{4}-\d{2}-\d{2})$/);
+    if (d1) return d1[1];
+    const d2 = parts[i].match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (d2) return `${d2[1]}-${d2[2]}-${d2[3]}`;
+  }
+  return '';
 };
 const dwOf = (cap, dir) => !!(cap && dir && cap.replace(/-/g, '') !== dir);
 

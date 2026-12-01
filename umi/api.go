@@ -606,10 +606,7 @@ func BuildUploadsExportXLSX(q url.Values) ([]byte, error) {
 	detail := make([][]any, 0, len(recs)+1)
 	detail = append(detail, colHeaders)
 	for _, r := range recs {
-		typCN := "标定"
-		if strOr(r["type"], "") == "normal" {
-			typCN = "常规"
-		}
+		typCN := TypeLabelCN(strOr(r["type"], ""))
 		fm := strOr(r["fmt"], "isuit")
 		dur := toFloat(r["duration"])
 		sz := toInt64(r["size"])
@@ -765,11 +762,7 @@ func buildOfficialExportJSON() ([]byte, error) {
 		name := parts[len(parts)-1]
 		cdate := strOr(r["cap_date"], "")
 		if cdate == "" {
-			fm := FmtOfName(name)
-			if fm == "" {
-				fm = "isuit"
-			}
-			cdate = SessionDate(name, fm)
+			cdate, _ = CapOfRel(rel)
 		}
 		ossURL := strOr(r["oss_url"], "")
 		prefix := ossURL
@@ -803,7 +796,14 @@ func buildOfficialExportJSON() ([]byte, error) {
 				})
 			} else {
 				itemSt := "already-ready"
-				if st == "成功" {
+				if !IsManagedType(gk.typ) {
+					itemSt = "success"
+					if st == "成功" {
+						sub++
+					} else {
+						ar++
+					}
+				} else if st == "成功" {
 					itemSt = "submitted"
 					sub++
 				} else {
@@ -824,7 +824,7 @@ func buildOfficialExportJSON() ([]byte, error) {
 			"type":        gk.typ,
 			"date":        gk.cdate,
 			"prefix":      gk.prefix,
-			"managed":     true,
+			"managed":     IsManagedType(gk.typ),
 			"counts": map[string]any{
 				"uploaded":     sub + ar,
 				"submitted":    sub,
@@ -1128,7 +1128,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 			}
 		}
 		hints := []string{}
-		for _, typ := range []string{"normal", "calibration"} {
+		for _, typ := range []string{"normal", "calibration", "MK_UMI", "MK_MK"} {
 			for _, n := range LocalDirs[typ] {
 				if st, herr := os.Stat(filepath.Join(absP, n)); herr == nil && st.IsDir() {
 					hints = append(hints, n)
@@ -1803,6 +1803,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 		}
 		probs := make([]string, len(Problems))
 		copy(probs, Problems)
+		mkMoveCount := len(MisplacedMKDirs)
 		PL.Unlock()
 
 		var jobVal any
@@ -1837,9 +1838,10 @@ func NewHandler(webFS fs.FS) http.Handler {
 			"scan":     ScanView(),
 			"unit":     c["ossutil_unit"],
 			"ds_jobs":  c["ds_jobs"],
-			"buckets":  BucketsMap(c),
-			"formats":  FormatsLabelMap(),
-			"job":      jobVal,
+			"buckets":       BucketsMap(c),
+			"formats":       FormatsLabelMap(),
+			"mk_move_count": mkMoveCount,
+			"job":           jobVal,
 		}
 		if r.URL.Query().Get("light") != "1" {
 			out["datasets"] = DatasetRows()

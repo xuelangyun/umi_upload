@@ -67,81 +67,97 @@ func VerifyOne(oss OSSClient, ds *DatasetMeta, deep bool, ctx *JobContext) (*Che
 	sort.Strings(extra)
 	sort.Strings(diff)
 
-	// Treat a dataset as committed only when _READY and manifest.json form
-	// one valid, checksum-matched commit. Merely finding _READY is insufficient.
-	commit, err := RemoteCommit(oss, raw)
-	if err != nil {
-		return nil, err
-	}
-	ready := commit != nil
+	managed := IsManagedType(ds.Type)
+	ready := false
 	revision := ""
-	if ready {
-		revision = commit.Manifest.Revision
-	}
-
 	bad := []string{}
 	manifestDiff := []string{}
-	if ready {
-		if commit.Manifest.DatasetID != ds.Name {
-			manifestDiff = append(manifestDiff, "dataset_id")
-		}
-		if commit.Manifest.CaptureDate != ds.CaptureDate {
-			manifestDiff = append(manifestDiff, "capture_date")
-		}
-		if commit.Manifest.DatasetType != ds.Type {
-			manifestDiff = append(manifestDiff, "dataset_type")
-		}
-		manifestFiles := make(map[string]int64, len(commit.Manifest.Files))
-		for _, f := range commit.Manifest.Files {
-			manifestFiles[f.Path] = f.Size
-		}
-		for name, size := range local {
-			if manifestSize, ok := manifestFiles[name]; !ok || manifestSize != size {
-				manifestDiff = append(manifestDiff, name)
-			}
-		}
-		for name := range manifestFiles {
-			if _, ok := local[name]; !ok {
-				manifestDiff = append(manifestDiff, name)
-			}
-		}
-		sort.Strings(manifestDiff)
-	}
-	if deep && ready {
-		remoteHash := make(map[string]string, len(commit.Manifest.Files))
-		for _, f := range commit.Manifest.Files {
-			remoteHash[f.Path] = f.SHA256
-		}
-		var totalBytes int64
-		for _, sz := range local {
-			totalBytes += sz
-		}
-		if ctx != nil {
-			PL.Lock()
-			ctx.Prog.Phase = "深度校验 sha256"
-			ctx.Prog.Total = totalBytes
-			ctx.Prog.Hashed = 0
-			PL.Unlock()
-		}
-		snap, err := Snapshot(ds.Source, 8, ctx)
+	effectiveDeep := deep
+	status := "一致"
+
+	if managed {
+		// Treat a dataset as committed only when _READY and manifest.json form
+		// one valid, checksum-matched commit. Merely finding _READY is insufficient.
+		commit, err := RemoteCommit(oss, raw)
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range snap {
-			if remoteHash[f.Path] != f.SHA256 {
-				bad = append(bad, f.Path)
+		ready = commit != nil
+		if ready {
+			revision = commit.Manifest.Revision
+			if commit.Manifest.DatasetID != ds.Name {
+				manifestDiff = append(manifestDiff, "dataset_id")
 			}
+			if commit.Manifest.CaptureDate != ds.CaptureDate {
+				manifestDiff = append(manifestDiff, "capture_date")
+			}
+			if commit.Manifest.DatasetType != ds.Type {
+				manifestDiff = append(manifestDiff, "dataset_type")
+			}
+			manifestFiles := make(map[string]int64, len(commit.Manifest.Files))
+			for _, f := range commit.Manifest.Files {
+				manifestFiles[f.Path] = f.Size
+			}
+			for name, size := range local {
+				if manifestSize, ok := manifestFiles[name]; !ok || manifestSize != size {
+					manifestDiff = append(manifestDiff, name)
+				}
+			}
+			for name := range manifestFiles {
+				if _, ok := local[name]; !ok {
+					manifestDiff = append(manifestDiff, name)
+				}
+			}
+			sort.Strings(manifestDiff)
 		}
-		sort.Strings(bad)
-	}
+		if deep && ready {
+			remoteHash := make(map[string]string, len(commit.Manifest.Files))
+			for _, f := range commit.Manifest.Files {
+				remoteHash[f.Path] = f.SHA256
+			}
+			var totalBytes int64
+			for _, sz := range local {
+				totalBytes += sz
+			}
+			if ctx != nil {
+				PL.Lock()
+				ctx.Prog.Phase = "深度校验 sha256"
+				ctx.Prog.Total = totalBytes
+				ctx.Prog.Hashed = 0
+				PL.Unlock()
+			}
+			snap, err := Snapshot(ds.Source, 8, ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range snap {
+				if remoteHash[f.Path] != f.SHA256 {
+					bad = append(bad, f.Path)
+				}
+			}
+			sort.Strings(bad)
+		}
 
-	status := "一致"
-	if len(remote) == 0 && !ready {
-		status = "未上传"
-	} else if len(missing) > 0 || len(extra) > 0 || len(diff) > 0 || len(bad) > 0 || len(manifestDiff) > 0 {
-		status = "不一致"
-	} else if !ready {
-		status = "缺_READY"
+		if len(remote) == 0 && !ready {
+			status = "未上传"
+		} else if len(missing) > 0 || len(extra) > 0 || len(diff) > 0 || len(bad) > 0 || len(manifestDiff) > 0 {
+			status = "不一致"
+		} else if !ready {
+			status = "缺_READY"
+		}
+	} else {
+		if deep {
+			effectiveDeep = false
+			CtxLog(ctx, "   提示：非托管类型（"+ds.Type+"）无远端 manifest.json，已按文件列表与大小核对")
+		}
+		if len(remote) == 0 {
+			status = "未上传"
+		} else if len(missing) > 0 || len(extra) > 0 || len(diff) > 0 {
+			status = "不一致"
+		} else {
+			status = "一致"
+			ready = true
+		}
 	}
 
 	cap20 := func(s []string) []string {
@@ -162,7 +178,7 @@ func VerifyOne(oss OSSClient, ds *DatasetMeta, deep bool, ctx *JobContext) (*Che
 		ManifestDiff: cap20(manifestDiff),
 		Ready:        ready,
 		Revision:     revision,
-		Deep:         deep,
+		Deep:         effectiveDeep,
 		CheckedAt:    NowTS(),
 	}, nil
 }

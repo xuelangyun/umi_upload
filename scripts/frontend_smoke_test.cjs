@@ -453,3 +453,41 @@ test("unchanged table data skips repeated DOM rebuilds", () => {
   assert.equal(vm.runInContext("shouldRenderTable(2, rowsRef, 1, 100, 1)", context), true);
   assert.equal(vm.runInContext("shouldRenderTable(2, rowsRef, 1, 100, 1)", context), false);
 });
+
+test("MK_UMI and MK_MK helpers and filter options are registered", () => {
+  const html = fs.readFileSync(path.resolve(__dirname, "..", "web/index.html"), "utf8");
+  assert.ok(html.includes('<option value="MK_UMI">MK_UMI</option>'));
+  assert.ok(html.includes('<option value="MK_MK">MK_MK</option>'));
+
+  const context = vm.createContext({});
+  const filename = path.resolve(__dirname, "..", "web/js/util.js");
+  vm.runInContext(fs.readFileSync(filename, "utf8"), context, {filename});
+
+  const checks = JSON.parse(vm.runInContext(
+    `JSON.stringify({
+      lblNormal: typeLabel("normal"),
+      lblMKUMI: typeLabel("MK_UMI"),
+      lblMKMK: typeLabel("MK_MK"),
+      manNormal: isManagedType("normal"),
+      manCalib: isManagedType("calibration"),
+      manMKUMI: isManagedType("MK_UMI"),
+      manMKMK: isManagedType("MK_MK"),
+      capMK: capOf("mech_mind/PRT_WX_room004/393栋301_PRT_WX_room004/2026-11-27/20261127_160927_卧室3床头柜1"),
+      capMKDir: capOf("mech_mind/PRT_WX_room004/2026-11-27/taskA"),
+      capISuit: capOf("mech_umi/PRT_WX_room002/ISuit-V3_2026-11-27-16-37-43"),
+    })`,
+    context,
+  ));
+  assert.deepEqual(checks, {
+    lblNormal: "常规",
+    lblMKUMI: "MK_UMI",
+    lblMKMK: "MK_MK",
+    manNormal: true,
+    manCalib: true,
+    manMKUMI: false,
+    manMKMK: false,
+    capMK: "2026-11-27",
+    capMKDir: "2026-11-27",
+    capISuit: "2026-11-27",
+  });
+});

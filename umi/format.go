@@ -30,11 +30,73 @@ func NewUploadError(format string, args ...any) *UploadError {
 }
 
 var (
-	SessionRe = regexp.MustCompile(`^.+_(\d{4}-\d{2}-\d{2})-\d{2}-\d{2}-\d{2}$`)
-	UmiV3Re   = regexp.MustCompile(`^UMI_v3_(\d{8})_(\d{6})$`)
-	PRTRe     = regexp.MustCompile(`(?i)^PRT_([A-Za-z]+)_room(\d+)$`)
-	unsafeRe  = regexp.MustCompile(`[\\/\r\n?#\x00]`)
+	SessionRe    = regexp.MustCompile(`^.+_(\d{4}-\d{2}-\d{2})-\d{2}-\d{2}-\d{2}$`)
+	UmiV3Re      = regexp.MustCompile(`^UMI_v3_(\d{8})_(\d{6})$`)
+	PRTRe        = regexp.MustCompile(`(?i)^PRT_([A-Za-z]+)_room(\d+)$`)
+	PRTContainRe = regexp.MustCompile(`(?i)PRT_([A-Za-z]+)_room(\d+)`)
+	MKSessionRe  = regexp.MustCompile(`^(\d{8})_(\d{6})(?:_.*)?$`)
+	reDateDash   = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})$`)
+	unsafeRe     = regexp.MustCompile(`[\\/\r\n?#\x00]`)
 )
+
+// IsMKDeviceDirName 判断目录名是否以 _MK 结尾（不区分大小写且长度大于 3）。
+// 参数 name 为设备目录名，返回是否为梅卡设备目录。
+func IsMKDeviceDirName(name string) bool {
+	return len(name) > 3 && strings.HasSuffix(strings.ToUpper(name), "_MK")
+}
+
+// isDateDirName 判断目录名是否为 YYYY-MM-DD 或 YYYYMMDD 格式的合法日期目录。
+// 参数 name 为目录名，返回标准化 YYYY-MM-DD 日期字符串及是否匹配。
+func isDateDirName(name string) (string, bool) {
+	cand := ""
+	switch {
+	case reDateDash.MatchString(name):
+		cand = name
+	case reDirDate8.MatchString(name):
+		cand = name[:4] + "-" + name[4:6] + "-" + name[6:]
+	default:
+		return "", false
+	}
+	if _, err := ToYYMMDD(cand); err != nil {
+		return "", false
+	}
+	return cand, true
+}
+
+// MKDateOfName 从梅卡采集目录名提取 YYYY-MM-DD 日期，不匹配或日期非法时返回空串。
+// 参数 name 为目录名（如 20261127_160927_卧室3床头柜1）。
+func MKDateOfName(name string) string {
+	m := MKSessionRe.FindStringSubmatch(name)
+	if m == nil {
+		return ""
+	}
+	d := m[1]
+	if _, err := ToYYMMDD(d); err != nil {
+		return ""
+	}
+	return d[:4] + "-" + d[4:6] + "-" + d[6:]
+}
+
+// MKDateOfRel 从斜杠分隔的相对路径中提取 MK_MK 采集日期（YYYY-MM-DD）。
+// 参数 rel 为相对路径，优先解析末段 MKSessionRe，否则从右向左查找合法日期段。
+func MKDateOfRel(rel string) string {
+	trimmed := strings.Trim(strings.ReplaceAll(rel, `\`, "/"), "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) > 0 {
+		if d := MKDateOfName(parts[len(parts)-1]); d != "" {
+			return d
+		}
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		if d, ok := isDateDirName(parts[i]); ok {
+			return d
+		}
+	}
+	return ""
+}
 
 var UmiV3Dirs = []string{"head", "left hand", "right hand"}
 
@@ -494,6 +556,10 @@ type DiscoveredSession struct {
 }
 
 func FindSessions(root string) ([]DiscoveredSession, []string) {
+	return findSessions(root, false)
+}
+
+func findSessions(root string, skipMKDeviceDirs bool) ([]DiscoveredSession, []string) {
 	started := time.Now()
 	var sessions []DiscoveredSession
 	var issues []string
@@ -545,11 +611,113 @@ func FindSessions(root string) ([]DiscoveredSession, []string) {
 			if strings.HasPrefix(en, ".") || strings.HasPrefix(en, "$") || en == "_pipeline" || SkipDirs[strings.ToLower(en)] {
 				continue
 			}
+			// normal 根目录下第一层 *_MK 设备目录属于整体移入 MK_MK 的目标，不按常规会话展开扫描。
+			if skipMKDeviceDirs && dir == root && IsMKDeviceDirName(en) {
+				continue
+			}
 			walk(filepath.Join(dir, en))
 		}
 	}
 	walk(root)
 	log.Printf("扫描：目录发现 耗时=%s 目录数=%d 目录项数=%d 数据集数=%d 问题数=%d 根目录=%q", time.Since(started).Round(time.Millisecond), dirsRead, entriesRead, len(sessions), len(issues), root)
+	return sessions, issues
+}
+
+// FindMKMKSessions 递归发现 MK_MK 根目录下的所有梅卡采集目录。
+// 参数 root 为 MK_MK 目录或其子目录（如移动后的设备目录），返回发现的数据集切片及读取问题列表。
+func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
+	started := time.Now()
+	var sessions []DiscoveredSession
+	var issues []string
+	dirsRead := 0
+	entriesRead := 0
+
+	shouldSkip := func(name string) bool {
+		return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "$") || name == "_pipeline" || SkipDirs[strings.ToLower(name)]
+	}
+
+	collectLeaf := func(dir string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if AppCtx.Err() == nil {
+				issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
+			}
+			return
+		}
+		dirsRead++
+		entriesRead += len(entries)
+		sessions = append(sessions, DiscoveredSession{
+			Source:  dir,
+			Entries: entries,
+			Fmt:     "isuit",
+		})
+	}
+
+	var walk func(dir string)
+	walk = func(dir string) {
+		if AppCtx.Err() != nil {
+			return
+		}
+		name := filepath.Base(dir)
+		if MKDateOfName(name) != "" {
+			collectLeaf(dir)
+			return
+		}
+		if _, isDate := isDateDirName(name); isDate {
+			dirs, count, err := readDirDirectories(dir, true)
+			if err != nil {
+				if AppCtx.Err() == nil {
+					issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
+				}
+				return
+			}
+			dirsRead++
+			entriesRead += count
+			validChild := 0
+			for _, e := range dirs {
+				if AppCtx.Err() != nil {
+					return
+				}
+				en := e.Name()
+				if shouldSkip(en) {
+					continue
+				}
+				validChild++
+				child := filepath.Join(dir, en)
+				if PRTContainRe.MatchString(en) {
+					walk(child)
+				} else {
+					collectLeaf(child)
+				}
+			}
+			if validChild == 0 {
+				collectLeaf(dir)
+			}
+			return
+		}
+
+		dirs, count, err := readDirDirectories(dir, true)
+		if err != nil {
+			if AppCtx.Err() == nil {
+				issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
+			}
+			return
+		}
+		dirsRead++
+		entriesRead += count
+		for _, e := range dirs {
+			if AppCtx.Err() != nil {
+				return
+			}
+			en := e.Name()
+			if shouldSkip(en) {
+				continue
+			}
+			walk(filepath.Join(dir, en))
+		}
+	}
+	walk(root)
+	log.Printf("扫描：MK_MK发现 耗时=%s 目录数=%d 目录项数=%d 数据集数=%d 问题数=%d 根目录=%q", time.Since(started).Round(time.Millisecond), dirsRead, entriesRead, len(sessions), len(issues), root)
 	return sessions, issues
 }
 
@@ -566,6 +734,23 @@ func FindRoom(source string, fallbackCity, fallbackRoom string) (string, string,
 		return city, room, nil
 	}
 	return "", "", NewUploadError("路径里没有 PRT_城市_room房间号 目录，请在界面同时填写城市和房间号")
+}
+
+// FindRoomContain 从路径各段子串匹配 PRT_城市_room房间号 并返回城市、房间号及命中段索引。
+// 未命中时回退 fallbackCity 与 fallbackRoom，prtIdx 返回 -1。
+func FindRoomContain(source string, fallbackCity string, fallbackRoom string) (city string, room string, prtIdx int, err error) {
+	_, parts := splitPathComponents(source)
+	for i := len(parts) - 2; i >= 0; i-- {
+		if m := PRTContainRe.FindStringSubmatch(parts[i]); m != nil {
+			return strings.ToUpper(m[1]), m[2], i, nil
+		}
+	}
+	city = reNonAZ.ReplaceAllString(strings.ToUpper(fallbackCity), "")
+	room = reNonDig.ReplaceAllString(fallbackRoom, "")
+	if city != "" && room != "" {
+		return city, room, -1, nil
+	}
+	return "", "", -1, NewUploadError("路径里没有 PRT_城市_room房间号 目录，请在界面同时填写城市和房间号")
 }
 
 func Discover(routes []RouteSpec, cfg map[string]string) ([]*DatasetMeta, []string) {
@@ -598,9 +783,118 @@ func Discover(routes []RouteSpec, cfg map[string]string) ([]*DatasetMeta, []stri
 			problems = append(problems, fmt.Sprintf("%s 文件夹不存在: %s", job.Type, absRoot))
 			continue
 		}
-		sessions, issues := FindSessions(absRoot)
+
+		if job.Type == "MK_MK" {
+			sessions, issues := FindMKMKSessions(absRoot)
+			problems = append(problems, issues...)
+			for _, s := range sessions {
+				if AppCtx.Err() != nil {
+					return datasets, problems
+				}
+				name := filepath.Base(s.Source)
+				err := func() error {
+					capDate := MKDateOfName(name)
+					_, parts := splitPathComponents(s.Source)
+					if capDate == "" {
+						for i := len(parts) - 1; i >= 0; i-- {
+							if d, ok := isDateDirName(parts[i]); ok {
+								capDate = d
+								break
+							}
+						}
+					}
+					if capDate == "" {
+						return NewUploadError("MK_MK 目录里找不到采集日期（需 YYYY-MM-DD / YYYYMMDD 或 YYYYMMDD_HHMMSS 目录名）")
+					}
+					yymmdd, err := ToYYMMDD(capDate)
+					if err != nil {
+						return err
+					}
+					if prevType, ok := claimed[s.Source]; ok && prevType != job.Type {
+						return NewUploadError("同一个数据集同时出现在不同分类文件夹里（%s 与 %s），请检查目录", prevType, job.Type)
+					}
+					claimed[s.Source] = job.Type
+
+					var city, room string
+					_, _, prtIdx, _ := FindRoomContain(s.Source, "", "")
+					if job.Room != "" {
+						city = reNonAZ.ReplaceAllString(strings.ToUpper(job.City), "")
+						room = reNonDig.ReplaceAllString(job.Room, "")
+						if city == "" || room == "" {
+							return NewUploadError("路线里的 city / room 无效（城市要字母缩写，房间号要数字）")
+						}
+					} else {
+						var rerr error
+						city, room, prtIdx, rerr = FindRoomContain(s.Source, job.City, job.Room)
+						if rerr != nil {
+							return rerr
+						}
+					}
+
+					var tailParts []string
+					if prtIdx >= 0 {
+						tailParts = parts[prtIdx:]
+					} else {
+						typeIdx := -1
+						for i := len(parts) - 2; i >= 0; i-- {
+							if strings.EqualFold(parts[i], "MK_MK") {
+								typeIdx = i
+							}
+						}
+						startIdx := len(parts) - 1
+						if typeIdx >= 0 {
+							startIdx = typeIdx + 1
+						}
+						// 未包含 PRT 段时跳过 MK_MK 下的非日期设备目录段，保留日期及任务目录层级。
+						if startIdx < len(parts)-1 {
+							if _, isDate := isDateDirName(parts[startIdx]); !isDate && MKDateOfName(parts[startIdx]) == "" {
+								startIdx++
+							}
+						}
+						tailParts = parts[startIdx:]
+					}
+					for _, tp := range tailParts {
+						if err := SafePart(tp); err != nil {
+							return err
+						}
+					}
+
+					prt := fmt.Sprintf("PRT_%s_room%s", city, room)
+					bucket := BucketFor("isuit", cfg)
+					rawURI := fmt.Sprintf("oss://%s/raw_data/raw_data_%s/%s/%s/%s/", bucket, yymmdd, TypeSubdir[job.Type], prt, strings.Join(tailParts, "/"))
+					if prevSrc, ok := seen[rawURI]; ok {
+						if prevSrc != s.Source {
+							return NewUploadError("不同本地目录指向同一 OSS 数据集: %s 与 %s", prevSrc, s.Source)
+						}
+						return nil
+					}
+					seen[rawURI] = s.Source
+					datasets = append(datasets, &DatasetMeta{
+						Source:      s.Source,
+						Name:        name,
+						Type:        job.Type,
+						CaptureDate: capDate,
+						RawURI:      rawURI,
+						Fmt:         "isuit",
+						Bucket:      bucket,
+						Conf:        "",
+						entries:     s.Entries,
+					})
+					return nil
+				}()
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("%s: %s", s.Source, err.Error()))
+				}
+			}
+			continue
+		}
+
+		sessions, issues := findSessions(absRoot, job.Type == "normal")
 		problems = append(problems, issues...)
 		if len(sessions) == 0 {
+			if job.Type == "normal" && len(FindMisplacedMKDirsInNormalDirs([]string{absRoot})) > 0 {
+				continue
+			}
 			problems = append(problems, fmt.Sprintf("%s 文件夹里没有找到数据集（%s）: %s", job.Type, emptyDesc, absRoot))
 			continue
 		}
@@ -623,7 +917,7 @@ func Discover(routes []RouteSpec, cfg map[string]string) ([]*DatasetMeta, []stri
 					return err
 				}
 				if prevType, ok := claimed[s.Source]; ok && prevType != job.Type {
-					return NewUploadError("同一个数据集同时出现在 normal 和 calibration 文件夹里，请检查路线")
+					return NewUploadError("同一个数据集同时出现在不同分类文件夹里（%s 与 %s），请检查目录", prevType, job.Type)
 				}
 				claimed[s.Source] = job.Type
 

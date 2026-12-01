@@ -286,24 +286,32 @@ async function openMoveManual(ids, to) {
   const j = await api('/api/move/preview', {ids, to}); if (!j.plans) return;
   S.MV = j.plans; S.moveTo = to; renderMove(); openModal('mm');
 }
-const DIRS = {normal: 'umi_normal', calibration: 'umi_calibration'};
+const DIRS = {normal: 'umi_normal', calibration: 'umi_calibration', MK_UMI: 'MK_UMI', MK_MK: 'MK_MK'};
 function renderMove(res) {
   const byId = new Map(S.D.map(r => [r.id, r])), P = S.MV || [], man = !!S.moveTo, to = S.moveTo || 'calibration';
-  $('mmTitle').textContent = !man ? '移动错放的标定数据' : to === 'calibration' ? '移到标定（手动选择）' : '移回常规（手动选择）';
-  $('mmDesc').textContent = !man ? 'umi_normal 下被判定为标定（时长 < 3 分钟 / 任务名含「标定」/ 采集配置声明为标定）的会话，移动到 umi_calibration 的同层级目录。只做改名移动，不复制、不覆盖。'
+  $('mmTitle').textContent = !man ? '整理错放数据（ISuit-V3）' : to === 'calibration' ? '移到标定（手动选择）' : '移回常规（手动选择）';
+  $('mmDesc').textContent = !man ? 'umi_normal 下被判定需要整理的会话与设备目录（标定 → umi_calibration；任务名含 UMI → MK_UMI；以 _MK 结尾的设备目录 → MK_MK）。只做改名移动，不复制、不覆盖。'
     : `把勾选的会话从 ${DIRS[to === 'calibration' ? 'normal' : 'calibration']} 移到 ${DIRS[to]} 的同层级目录。只做改名移动，不复制、不覆盖。`;
-  $('mbody').innerHTML = P.length ? `<table><thead><tr><th><input type="checkbox" id="mvall" checked></th><th>会话目录</th><th>任务名</th><th>${man ? '时长' : '判定依据'}</th><th>目标路径</th><th>提示</th></tr></thead><tbody>`
-    + P.map(p => { const r = byId.get(p.id) || {}, up = r.up_state === '已上传';
-      return `<tr><td><input type="checkbox" data-mv="${esc(p.id)}" ${p.blocked ? 'disabled' : 'checked'}></td><td title="${esc(p.source)}">${esc(p.name)}</td><td>${esc(r.task)}</td><td>${man ? hms(r.duration) : esc(p.reason)}</td><td class="muted" title="${esc(p.target)}">${esc(p.target)}</td>`
-        + `<td>${p.blocked ? tag('不能移动', 'bad', p.blocked) : up ? tag('已上传', 'wn', `已按 ${DIRS[p.to === 'calibration' ? 'normal' : 'calibration']} 路径上传过；移动后 OSS 路径变为 ${DIRS[p.to]}，需要重新上传，OSS 上旧路径的数据需自行处理`) : ''}</td></tr>`; }).join('') + '</tbody></table>'
-    : `<div class="empty">${man ? '没有可移动的会话' : '没有需要移动的数据（umi_normal 下没有被判定为标定的会话）'}</div>`;
-  $('mres').innerHTML = res ? `<div class="ok-text">已移动 ${res.moved.length} 个</div>` + res.failed.map(f => `<div class="e-text">✘ ${esc(f.name)}：${esc(f.error)}</div>`).join('') : '';
+  $('mbody').innerHTML = P.length ? `<table><thead><tr><th><input type="checkbox" id="mvall" checked></th><th>会话 / 设备目录</th><th>任务名</th><th>${man ? '时长' : '判定依据'}</th><th>目标目录</th><th>目标路径</th><th>提示</th></tr></thead><tbody>`
+    + P.map(p => { const isDir = p.kind === 'device_dir', r = isDir ? {} : (byId.get(p.id) || {}), up = !isDir && r.up_state === '已上传', targetDir = DIRS[p.to] || p.to;
+      return `<tr><td><input type="checkbox" data-mv="${esc(p.id)}" ${p.blocked ? 'disabled' : 'checked'}></td><td title="${esc(p.source)}">${esc(p.name)}${isDir ? ' ' + tag('设备目录', 'wn', '将移动整个设备目录及其下所有子目录') : ''}</td><td>${esc(r.task)}</td><td>${man ? hms(r.duration) : esc(p.reason)}</td><td>${tag(targetDir, p.to === 'calibration' ? 'wn' : '')}</td><td class="muted" title="${esc(p.target)}">${esc(p.target)}</td>`
+        + `<td>${p.blocked ? tag('不能移动', 'bad', p.blocked) : up ? tag('已上传', 'wn', `已按 umi_normal 路径上传过；移动后 OSS 路径将按 ${targetDir} 规则变化，需要重新上传，OSS 上旧路径的数据需自行处理`) : ''}</td></tr>`; }).join('') + '</tbody></table>'
+    : `<div class="empty">${man ? '没有可移动的会话' : '没有需要移动的数据（umi_normal 下没有需要整理的会话或 *_MK 设备目录）'}</div>`;
+  $('mres').innerHTML = res ? `<div class="ok-text">已移动 ${res.moved.length} 个</div>` + res.failed.map(f => `<div class="e-text">✘ ${esc(f.name || f.id)}：${esc(f.error)}</div>`).join('') : '';
   $('mgo').disabled = !P.some(p => !p.blocked);
 }
 async function doMove() {
-  const ids = [...$('mbody').querySelectorAll('input[data-mv]:checked')].map(e => e.dataset.mv), to = S.moveTo || 'calibration', from = to === 'calibration' ? 'normal' : 'calibration';
+  const checked = [...$('mbody').querySelectorAll('input[data-mv]:checked')], ids = checked.map(e => e.dataset.mv);
   if (!ids.length) return toast('请勾选要移动的数据');
-  if (!confirm(`把 ${ids.length} 个会话从 ${DIRS[from]} 移动到 ${DIRS[to]}？\n\n只移动文件夹（同盘改名，不复制、不覆盖），原位置不会留下数据；留下的空目录不会删除。`)) return;
+  let confirmMsg;
+  if (S.moveTo) {
+    const to = S.moveTo, from = to === 'calibration' ? 'normal' : 'calibration';
+    confirmMsg = `把 ${ids.length} 个会话从 ${DIRS[from]} 移动到 ${DIRS[to]}？\n\n只移动文件夹（同盘改名，不复制、不覆盖），原位置不会留下数据；留下的空目录不会删除。`;
+  } else {
+    const idSet = new Set(ids), targets = [...new Set((S.MV || []).filter(p => idSet.has(p.id)).map(p => DIRS[p.to] || p.to))];
+    confirmMsg = `把 ${ids.length} 项从 umi_normal 移动到 ${targets.join(' / ')}？\n\n只移动文件夹（同盘改名，不复制、不覆盖），原位置不会留下数据；留下的空目录不会删除。`;
+  }
+  if (!confirm(confirmMsg)) return;
   $('mgo').disabled = true;
   const r = await api('/api/move', S.moveTo ? {ids, to: S.moveTo} : {ids});
   if (!r.moved) { $('mgo').disabled = false; return; }
