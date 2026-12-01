@@ -85,9 +85,10 @@ function showJob(j) {
   if (!j) return;
   const p = j.prog, name = {upload: '上传', verify: '快速校验', verify_deep: '深度校验'}[j.action];
   setPanelText('ptitle', (j.done ? '已完成 · ' : '') + name + ` · 完成 ${p.done_n}/${p.ds_n}` + (j.done ? '' : ` · 进行中 ${p.running}`) + ` · 成功 ${p.ok} 失败 ${p.fail}`);
-  setPanelText('pct', p.pct.toFixed(1) + '%');
-  const bar = $('bar1'), width = p.pct + '%';
-  if (bar.style.width !== width) bar.style.width = width;
+  const pct = Math.max(0, Math.min(100, Number(p.pct || 0)));
+  setPanelText('pct', pct.toFixed(1) + '%');
+  const bar = $('bar1'), barScale = 'scaleX(' + (pct / 100).toFixed(4) + ')';
+  if (bar.style.transform !== barScale) bar.style.transform = barScale;
   const running = !j.done, progressBar = bar.parentNode;
   if (progressBar.classList.contains('run') !== running) progressBar.classList.toggle('run', running);
   setPanelText('spd', j.done ? '—' : (p.rep_speed ? sz(p.rep_speed) : sz(p.speed)) + '/s');

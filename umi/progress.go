@@ -147,7 +147,7 @@ type Job struct {
 	nextPartToken  uint64
 }
 
-// BeginUploadPart 登记当前正在上传文件的实际分片方案并触发 SSE 刷新，返回的清理函数在结束时移除该记录。
+// BeginUploadPart 登记当前正在上传文件的实际分片方案，返回的清理函数在结束时移除该记录。
 func BeginUploadPart(ctx *JobContext, plan UploadPartPlan) func() {
 	if ctx == nil || ctx.Parent == nil {
 		return func() {}
@@ -161,7 +161,6 @@ func BeginUploadPart(ctx *JobContext, plan UploadPartPlan) func() {
 	token := job.nextPartToken
 	job.activeParts[token] = plan
 	PL.Unlock()
-	NotifySSE()
 
 	var once sync.Once
 	return func() {
@@ -169,7 +168,6 @@ func BeginUploadPart(ctx *JobContext, plan UploadPartPlan) func() {
 			PL.Lock()
 			delete(job.activeParts, token)
 			PL.Unlock()
-			NotifySSE()
 		})
 	}
 }
@@ -191,7 +189,6 @@ func JobLog(j *Job, tag string, text string) {
 		j.Log = append([]string(nil), j.Log[len(j.Log)-sseLogHistoryLimit:]...)
 	}
 	PL.Unlock()
-	NotifySSE()
 }
 
 func CtxLog(ctx *JobContext, text string) {
@@ -442,6 +439,7 @@ func ProgView(j *Job) map[string]any {
 		tot = 1
 	}
 	done := j.Done
+	action := j.Action
 	t0 := j.T0
 	var tEnd *float64
 	if j.TEnd != nil {
@@ -506,8 +504,17 @@ func ProgView(j *Job) map[string]any {
 	var lastSum float64
 	allRep := len(acts) > 0
 	var repSum float64
+	// 上传进度按实际已传/续传字节统计，避免断点续传期间因哈希滞后或总量翻倍导致进度条卡在低位
 	for _, a := range acts {
-		cur += a.Hashed + a.Sent
+		if action == "upload" {
+			sent := a.Sent
+			if a.Total > 0 && sent > a.Total {
+				sent = a.Total
+			}
+			cur += sent
+		} else {
+			cur += a.Hashed + a.Sent
+		}
 		sentSum += a.Sent
 		hashedSum += a.Hashed
 		totalSum += a.Total
@@ -529,13 +536,7 @@ func ProgView(j *Job) map[string]any {
 		if pct < 0 {
 			pct = 0
 		}
-	}
-	var eta any
-	if !done && cur > 0 {
-		rate := float64(cur) / el
-		if rate > 0 && tot >= cur {
-			eta = float64(tot-cur) / rate
-		}
+		pct = math.Round(pct*10) / 10
 	}
 
 	phase := "准备"
@@ -559,6 +560,19 @@ func ProgView(j *Job) map[string]any {
 			spd = meter.Speed()
 			if spd <= 0 {
 				spd = lastSum
+			}
+		}
+	}
+	var eta any
+	if !done {
+		if action == "upload" {
+			if cur < tot && spd > 0 {
+				eta = float64(tot-cur) / spd
+			}
+		} else if cur > 0 {
+			rate := float64(cur) / el
+			if rate > 0 && tot >= cur {
+				eta = float64(tot-cur) / rate
 			}
 		}
 	}

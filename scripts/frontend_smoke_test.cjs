@@ -591,4 +591,7 @@ test("speculation rules, LCP loading hints, tooltips, containment, and chunked y
   assert.equal(partDisplay.direct.label, " · 直传");
   assert.equal(partDisplay.multi.label, " · 21MB×8");
   assert.ok(partDisplay.multi.title.includes("共 98 片"));
+  assert.ok(css.includes("transform:scaleX(0)"));
+  assert.ok(!css.includes("@keyframes st"));
+  assert.ok(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8").includes("bar.style.transform"));
 });

@@ -1366,8 +1366,8 @@ func NewHandler(webFS fs.FS) http.Handler {
 		for i, r := range recs {
 			var u int64 = 1
 			if action == "upload" {
-				if 2*r.Size > 1 {
-					u = 2 * r.Size
+				if r.Size > 1 {
+					u = r.Size
 				}
 			} else if deep {
 				u = r.Size + 1

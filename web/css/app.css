@@ -63,8 +63,8 @@ select.narrow,.narrow{width:62px}.w58{width:54px}
 .spd-part{font:600 10.5px var(--mono);color:var(--ac)}
 .metric b{display:block;align-self:end;font:700 14.5px/30px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar{height:10px;border-radius:5px;background:var(--s3);overflow:hidden}
-.bar i{display:block;height:100%;width:0;border-radius:5px;background:linear-gradient(90deg,var(--ac),var(--ac2));transition:width .4s}
-.bar.run i{background-image:linear-gradient(45deg,rgba(255,255,255,.22) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.22) 50%,rgba(255,255,255,.22) 75%,transparent 75%);background-size:18px 18px;animation:st 1s linear infinite}@keyframes st{to{background-position:18px 0}}
+.bar i{display:block;height:100%;width:100%;border-radius:5px;background:linear-gradient(90deg,var(--ac),var(--ac2));transform:scaleX(0);transform-origin:left center;transition:transform .35s ease-out;will-change:transform}
+.bar.run i{background:linear-gradient(90deg,var(--ac),var(--ac2),color-mix(in srgb,var(--ac2) 78%,#fff))}
 .status-line{height:18px;font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* ---- 工具栏 / 过滤条 / 汇总 ---- */

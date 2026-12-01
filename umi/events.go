@@ -11,7 +11,7 @@ import (
 
 const (
 	sseUpdateInterval    = 500 * time.Millisecond
-	sseMinNotifyInterval = 100 * time.Millisecond
+	sseMinNotifyInterval = 500 * time.Millisecond
 	sseHeartbeatInterval = 15 * time.Second
 	sseClientBuffer      = 8
 	sseWriteTimeout      = 10 * time.Second

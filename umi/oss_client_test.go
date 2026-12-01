@@ -161,6 +161,45 @@ func TestBuildUploadPartPlanAndProgViewTelemetry(t *testing.T) {
 	}
 }
 
+func TestProgViewUploadResumeProgressAndETA(t *testing.T) {
+	mb := int64(1024 * 1024)
+	total := 1000 * mb
+	resumed := 500 * mb
+	now := nowSec()
+	job := &Job{
+		ID:         "job-resume-eta",
+		Action:     "upload",
+		Count:      1,
+		TotalUnits: total,
+		T0:         now - 2.0,
+		M: &Meter{
+			win:   5.0,
+			total: 50 * mb,
+			q: []meterPoint{
+				{t: now - 1.0, total: 0},
+				{t: now, total: 50 * mb},
+			},
+		},
+		Actives: []*JobContext{
+			{
+				Prog: ProgState{
+					Sent:  resumed,
+					Total: total,
+				},
+			},
+		},
+	}
+
+	view := ProgView(job)
+	if view["pct"] != 50.0 {
+		t.Fatalf("resume upload pct = %v, want 50.0", view["pct"])
+	}
+	etaSec, ok := view["eta"].(float64)
+	if !ok || etaSec < 9.5 || etaSec > 10.5 {
+		t.Fatalf("resume upload eta = %v, want ~10s based on live speed", view["eta"])
+	}
+}
+
 func TestSharedAliyunUploadTransport(t *testing.T) {
 	tr1 := sharedAliyunUploadTransport()
 	tr2 := sharedAliyunUploadTransport()
