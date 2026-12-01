@@ -525,3 +525,20 @@ dialog.modal[open]:where(:not([data-closing]))::backdrop{opacity:1}
 @supports not (content-visibility:auto){
   .table-wrap tbody tr,#mbody tbody tr,.dirlist div,.pbody div{contain:layout style paint}
 }
+
+/* ---- 完整运行日志查看弹窗（#ml） ---- */
+#ml .ml-dlg{width:min(1180px,94vw);height:min(82vh,820px);display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.ml-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ml-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ml-bar .seg{flex:none}
+.ml-bar select{width:auto;min-width:128px;flex:none}
+.ml-bar input{flex:1;min-width:200px}
+.ml-body{flex:1;min-height:0;overflow:auto;padding:8px 12px;border-radius:var(--r);border:1px solid #1d2a24;background:#0d1411;color:#b8e6cf;font:12px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;overscroll-behavior:contain;contain:layout style paint;scrollbar-color:color-mix(in srgb,var(--mu) 55%,transparent) transparent;scrollbar-width:thin}
+.ml-body div{content-visibility:auto;contain-intrinsic-size:auto 19px}
+.ml-body .e{color:#ff9b93}.ml-body .o{color:#7fe3b5}.ml-body .h{color:#fff;font-weight:700}
+.ml-empty{color:#7d9589;padding:18px 0;text-align:center}
+#ml .dlg-f{margin-top:2px;padding-top:8px;border-top:1px solid var(--ln);align-items:center}
+@media(max-width:640px){
+  #ml .ml-dlg{height:88dvh;padding:12px}
+  .ml-bar input{min-width:100%}
+}

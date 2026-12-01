@@ -122,6 +122,8 @@ test("dashboard and configuration controls have programmatic accessible names", 
     ["select", "vsel", "选择相机视频"],
     ["select", "c_profile_select", "配置方案"],
     ["input", "c_profile_name", "新配置名称"],
+    ["select", "mlLevel", "日志级别筛选"],
+    ["input", "mlQuery", "日志关键字过滤"],
   ];
 
   for (const [tagName, id, label] of ariaLabeledControls) {
@@ -130,6 +132,7 @@ test("dashboard and configuration controls have programmatic accessible names", 
     assert.match(control[0], new RegExp(`\\baria-label="${label}"`));
   }
 
+  assert.match(html, /data-act="openFullLog"/);
   assert.match(html, /<button\b[^>]*aria-label="上一页"[^>]*data-act="page"/);
   assert.match(html, /<button\b[^>]*aria-label="下一页"[^>]*data-act="page"/);
   assert.match(html, /<div class="tabs" role="group" aria-label="页面视图">/);
@@ -146,6 +149,7 @@ test("native modal dialogs expose names, handle closedby/cancel, and wire popove
     ["mm", "mmTitle"],
     ["vm", "vtitle"],
     ["mp", "mpTitle"],
+    ["ml", "mlTitle"],
     ["mc", "mcTitle"],
   ];
 
@@ -733,4 +737,34 @@ test("pickActiveLog switches between active jobs, scans, and recent history", ()
     prog: {pct: 100, done_n: 1, ds_n: 1, running: 0, ok: 1, fail: 0, sent: 10, total: 10, elapsed: 1, files: 1, total_files: 1, fdone: 1, ftotal: 1, hashed: 10, speed: 10, avg: 10, name: "ds1"},
   });
   assert.deepEqual(lg.children, ["existing"]);
+});
+
+test("classifyLogLine and filterLogLines filter full-log entries by level and multi-word query", () => {
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8"), context);
+
+  const lines = [
+    "[10:00:00] ▶ [1/2] task_a [ISuit → 桶 hw]",
+    "[10:00:01] upload file_a.bin 10MB",
+    "[10:00:02] ✘ task_a 失败：超时",
+    "[10:00:03] ✔ task_a 完成",
+  ];
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(${JSON.stringify(lines)}.map(classifyLogLine))`, context)),
+    ["h", "", "e", "o"],
+  );
+  assert.equal(JSON.parse(vm.runInContext(`JSON.stringify(filterLogLines(${JSON.stringify(lines)}, "all", ""))`, context)).length, 4);
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(filterLogLines(${JSON.stringify(lines)}, "err", ""))`, context)),
+    ["[10:00:02] ✘ task_a 失败：超时"],
+  );
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(filterLogLines(${JSON.stringify(lines)}, "key", ""))`, context)),
+    [lines[0], lines[2], lines[3]],
+  );
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(filterLogLines(${JSON.stringify(lines)}, "all", "TASK_A 超时"))`, context)),
+    ["[10:00:02] ✘ task_a 失败：超时"],
+  );
 });

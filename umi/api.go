@@ -1876,6 +1876,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 })
 
 	mux.HandleFunc("/api/events", serveEvents)
+	mux.HandleFunc("/api/logs", serveLogs)
 
 	mux.HandleFunc("/api/notice/ack", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

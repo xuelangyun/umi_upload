@@ -426,3 +426,165 @@ async function doMove() {
   toast(`已移动 ${r.moved.length} 个` + (r.failed.length ? `，${r.failed.length} 个失败` : '') + (r.moved.some(m => m.rescan) ? '（部分需重新扫描）' : ''));
   await poll(); renderMove(r);
 }
+
+/* ---- 完整运行日志查看弹窗（按需拉取全量内存日志，关闭即释放视图内存） ---- */
+let fullLogRequestId = 0;
+
+/** 创建单行日志 DOM 元素 */
+function createFullLogRow(line) {
+  const item = document.createElement('div');
+  const clsName = classifyLogLine(line);
+  if (clsName) item.className = clsName;
+  item.textContent = line;
+  return item;
+}
+
+/** 更新完整日志弹窗顶部来源计数与筛选状态提示 */
+function updateFullLogHeader(filteredCount) {
+  const v = S.logViewer;
+  $('mlTabJob')?.classList.toggle('on', v.source === 'job');
+  $('mlTabScan')?.classList.toggle('on', v.source === 'scan');
+  if ($('mlTabJob')) $('mlTabJob').textContent = `任务日志 (${v.jobCount || 0})`;
+  if ($('mlTabScan')) $('mlTabScan').textContent = `扫描日志 (${v.scanCount || 0})`;
+  const total = v.lines.length;
+  const srcLabel = v.source === 'scan' ? '扫描' : '任务';
+  if ($('mlMeta')) {
+    $('mlMeta').textContent = filteredCount === total
+      ? `${srcLabel} · 共 ${total} 行（上限 ${v.limit}）`
+      : `${srcLabel} · 命中 ${filteredCount} / ${total} 行（上限 ${v.limit}）`;
+  }
+  if ($('mlFollowBtn')) $('mlFollowBtn').hidden = v.follow;
+}
+
+/** 渲染完整日志弹窗正文，并按当前跟随状态决定是否自动吸底 */
+function renderFullLog(scrollToBottom) {
+  const v = S.logViewer, body = $('mlBody');
+  if (!v.open || !body) return;
+  const visible = filterLogLines(v.lines, v.level, v.query);
+  updateFullLogHeader(visible.length);
+  if (!visible.length) {
+    body.innerHTML = `<div class="ml-empty">${v.lines.length ? '没有匹配筛选条件的日志' : '暂无日志记录'}</div>`;
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const line of visible) fragment.append(createFullLogRow(line));
+  body.replaceChildren(fragment);
+  if (scrollToBottom || v.follow) body.scrollTop = body.scrollHeight;
+}
+
+/** 向当前打开的完整日志弹窗增量追加 SSE 推送的新行，避免全量重建 DOM */
+function appendFullLogDelta(source, id, delta, reset) {
+  const v = S.logViewer;
+  if (!v.open || !Array.isArray(delta)) return;
+  if (source === 'job') {
+    v.jobCount = reset ? delta.length : Math.min(v.limit, (v.jobCount || 0) + delta.length);
+    v.jobID = id || '';
+  } else if (source === 'scan') {
+    v.scanCount = reset ? delta.length : Math.min(v.limit, (v.scanCount || 0) + delta.length);
+    v.scanID = Number(id || 0);
+  }
+  if (source !== v.source) {
+    updateFullLogHeader(filterLogLines(v.lines, v.level, v.query).length);
+    return;
+  }
+  if (reset) {
+    v.lines = delta.slice(-v.limit);
+    renderFullLog(v.follow);
+    return;
+  }
+  if (!delta.length) return;
+  v.lines = v.lines.concat(delta).slice(-v.limit);
+  const body = $('mlBody');
+  if (!body) return;
+  const matched = filterLogLines(delta, v.level, v.query);
+  const totalVisible = filterLogLines(v.lines, v.level, v.query).length;
+  updateFullLogHeader(totalVisible);
+  if (!matched.length) return;
+  if (body.firstElementChild?.classList.contains('ml-empty')) body.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const line of matched) fragment.append(createFullLogRow(line));
+  body.append(fragment);
+  const overflow = body.children.length - totalVisible;
+  for (let i = 0; i < overflow && body.firstElementChild; i++) body.firstElementChild.remove();
+  if (v.follow) body.scrollTop = body.scrollHeight;
+}
+
+/** 按需从服务端拉取内存中保留的完整日志（不落盘） */
+async function loadFullLog(source) {
+  const requestId = ++fullLogRequestId;
+  const qs = source ? '?source=' + encodeURIComponent(source) : '';
+  const data = await api('/api/logs' + qs);
+  if (requestId !== fullLogRequestId || !S.logViewer.open || !data || !Array.isArray(data.lines)) return;
+  const v = S.logViewer;
+  v.source = data.source || source || 'job';
+  v.jobID = data.job_id || '';
+  v.scanID = Number(data.scan_id || 0);
+  v.jobCount = Number(data.job_count || 0);
+  v.scanCount = Number(data.scan_count || 0);
+  v.limit = Number(data.limit || 5000);
+  v.lines = data.lines;
+  renderFullLog(v.follow);
+}
+
+/** 打开完整运行日志查看弹窗并拉取最新完整历史 */
+async function openFullLog() {
+  const v = S.logViewer;
+  v.open = true;
+  v.follow = true;
+  v.level = $('mlLevel')?.value || 'all';
+  v.query = $('mlQuery')?.value || '';
+  openModal('ml');
+  await loadFullLog('');
+}
+
+/** 切换完整日志弹窗内的来源标签（任务日志 / 扫描日志） */
+function switchFullLogTab(source) {
+  if (!source || S.logViewer.source === source) return;
+  S.logViewer.source = source;
+  S.logViewer.follow = true;
+  loadFullLog(source);
+}
+
+/** 恢复自动吸底并滚动到完整日志末尾 */
+function scrollFullLogToBottom() {
+  const body = $('mlBody');
+  S.logViewer.follow = true;
+  if (body) body.scrollTop = body.scrollHeight;
+  if ($('mlFollowBtn')) $('mlFollowBtn').hidden = true;
+}
+
+/** 复制当前筛选后的完整日志文本到剪贴板 */
+async function copyFullLog() {
+  const v = S.logViewer;
+  const text = filterLogLines(v.lines, v.level, v.query).join('\n');
+  if (!text) return toast('没有可复制的日志');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制当前视图日志');
+  } catch (_) {
+    toast('复制失败，请手动选中复制');
+  }
+}
+
+/** 仅在浏览器内存中打包下载 .txt 临时排错副本，不在服务端生成本地日志 */
+function exportFullLog() {
+  const v = S.logViewer;
+  const text = filterLogLines(v.lines, v.level, v.query).join('\n');
+  if (!text) return toast('没有可导出的日志');
+  const blob = new Blob([text + '\n'], {type: 'text/plain;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  link.href = url;
+  link.download = `umi-${v.source}-${stamp}.txt`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 关闭完整日志弹窗后释放内存中的大数组与 DOM 节点 */
+function releaseFullLog() {
+  fullLogRequestId++;
+  S.logViewer.open = false;
+  S.logViewer.lines = [];
+  $('mlBody')?.replaceChildren();
+}

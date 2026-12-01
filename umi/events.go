@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,7 +18,7 @@ const (
 	sseClientBuffer      = 8
 	sseWriteTimeout      = 10 * time.Second
 	sseLogLimit          = 250
-	sseLogHistoryLimit   = 1500
+	sseLogHistoryLimit   = 5000
 )
 
 type sseSubscriber struct {
@@ -601,4 +602,67 @@ func liveHTTPStateSnapshot() map[string]any {
 		"job":             jobValue,
 		"dataset_version": snap.DatasetVersion,
 	}
+}
+
+// serveLogs 按需返回内存中保留的完整任务或扫描日志，供前端完整日志弹窗查看。
+func serveLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "Method Not Allowed"})
+		return
+	}
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+
+	PL.Lock()
+	curJ := selectCurrentJobLocked()
+	jobID := ""
+	jobCount := 0
+	jobDone := true
+	jobT0 := 0.0
+	if curJ != nil {
+		jobID = curJ.ID
+		jobCount = len(curJ.Log)
+		jobDone = curJ.Done
+		jobT0 = curJ.T0
+	}
+	scanID := Scan.ID
+	scanCount := len(Scan.Log)
+	scanRunning := Scan.Running
+	scanT0 := Scan.T0
+
+	if source != "job" && source != "scan" {
+		switch {
+		case curJ != nil && !jobDone:
+			source = "job"
+		case scanRunning:
+			source = "scan"
+		case scanCount > 0 && jobCount == 0:
+			source = "scan"
+		case jobCount > 0 && scanCount == 0:
+			source = "job"
+		case scanT0 >= jobT0 && scanCount > 0:
+			source = "scan"
+		default:
+			source = "job"
+		}
+	}
+
+	lines := []string{}
+	if source == "scan" {
+		if scanCount > 0 {
+			lines = append([]string(nil), Scan.Log...)
+		}
+	} else if curJ != nil && jobCount > 0 {
+		lines = append([]string(nil), curJ.Log...)
+	}
+	PL.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source":     source,
+		"job_id":     jobID,
+		"scan_id":    scanID,
+		"job_count":  jobCount,
+		"scan_count": scanCount,
+		"limit":      sseLogHistoryLimit,
+		"lines":      lines,
+	})
 }

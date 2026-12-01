@@ -18,6 +18,7 @@ const ACT = {
     }
   },
   toggleLog: el => { const f = $('logbox').classList.toggle('fold'); el.textContent = f ? '展开 ▴' : '折叠 ▾'; },
+  openFullLog, logTab: el => switchFullLogTab(el.dataset.s), logFollow: scrollFullLogToBottom, copyFullLog, exportFullLog,
   ackNotice: async () => { await api('/api/notice/ack', {}); poll(); },
 };
 const CHANGE = {
@@ -44,6 +45,17 @@ $('tb').addEventListener('change', onTableChange);
 $('mbody').addEventListener('change', e => { if (e.target.id === 'mvall') $('mbody').querySelectorAll('input[data-mv]:not(:disabled)').forEach(c => c.checked = e.target.checked); });
 $('tb').addEventListener('click', onTableClick);
 $('onlye').addEventListener('change', () => { S.lastLogOnly = null; if (S.lastLogSource) renderLog(S.lastLogSource); });
+$('mlLevel')?.addEventListener('change', e => { S.logViewer.level = e.target.value; renderFullLog(S.logViewer.follow); });
+$('mlQuery')?.addEventListener('input', e => { S.logViewer.query = e.target.value; renderFullLog(false); });
+$('mlBody')?.addEventListener('scroll', e => {
+  const el = e.target;
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 16;
+  if (S.logViewer.follow !== atBottom) {
+    S.logViewer.follow = atBottom;
+    if ($('mlFollowBtn')) $('mlFollowBtn').hidden = atBottom;
+  }
+});
+$('ml')?.addEventListener('close', releaseFullLog);
 document.querySelectorAll('[data-input=prt]').forEach(e => e.addEventListener('input', prt));
 
 /* ---- 主流程 ---- */
@@ -237,6 +249,7 @@ function applyFullState(s, was) {
   } else if ((S.scanLog || []).length || S.lastLogSource) {
     renderLog(pickActiveLog(s.scan, null));
   }
+  if (S.logViewer.open) loadFullLog(S.logViewer.source).catch(() => {});
   (S.view === 2 && was && !S.busy) ? loadRecords() : draw();
 }
 
@@ -254,13 +267,18 @@ function applyLiveState(s) {
   if (s.dataset_version !== undefined) refreshDatasetSnapshot(s.dataset_version).catch(() => {});
   S.busy = busyNow; S.scanning = !!s.scan.running; S.prevScan = s.scan.running;
   setScanUi(s.scan, (S.roots || []).length);
+  const scanLines = s.scan && Array.isArray(s.scan.log) ? s.scan.log : null;
+  const scanReset = !!(s.scan && (s.scan.log_reset || S.scanID !== Number(s.scan.id || 0)));
   syncScanLog(s.scan, false);
+  if (S.logViewer.open && scanLines) appendFullLogDelta('scan', Number(s.scan.id || 0), scanLines, scanReset);
   if (s.job) {
     const lines = Array.isArray(s.job.log) ? s.job.log : [];
-    if (s.job.log_reset || S.jobID !== s.job.id) S.jobLog = lines.slice(-250);
+    const jobReset = !!(s.job.log_reset || S.jobID !== s.job.id);
+    if (jobReset) S.jobLog = lines.slice(-250);
     else if (lines.length) S.jobLog = (S.jobLog || []).concat(lines).slice(-250);
     S.jobID = s.job.id;
     showJob({...s.job, log: pickActiveLog(s.scan, s.job)});
+    if (S.logViewer.open) appendFullLogDelta('job', s.job.id, lines, jobReset);
   } else if ((S.scanLog || []).length || S.lastLogSource) {
     renderLog(pickActiveLog(s.scan, null));
   }

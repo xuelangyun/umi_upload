@@ -461,3 +461,69 @@ func TestSSEHubStreamsScanTimingLogs(t *testing.T) {
 		t.Fatalf("expected log_reset=true when scan ID advances, got %v", resetScan["log_reset"])
 	}
 }
+
+func TestServeLogsReturnsFullHistoryBySource(t *testing.T) {
+	PL.Lock()
+	oldJobs := Jobs
+	oldScan := Scan
+	job := &Job{ID: "job-full", Done: false, T0: 200, M: NewMeter()}
+	Jobs = map[string]*Job{"job-full": job}
+	Scan = ScanState{ID: 7, Running: false, T0: 100}
+	PL.Unlock()
+	defer func() {
+		PL.Lock()
+		Jobs = oldJobs
+		Scan = oldScan
+		PL.Unlock()
+	}()
+
+	for i := 0; i < 300; i++ {
+		JobLog(job, "", fmt.Sprintf("job-line-%03d", i))
+	}
+	ScanLog("▶ [开始] 根目录 1 个（增量缓存）")
+	ScanLog("✔ 扫描完成：总耗时 20ms｜阶段占比：查找目录 5ms(25%)")
+
+	reqMethod := httptest.NewRequest(http.MethodPost, "/api/logs", nil)
+	recMethod := httptest.NewRecorder()
+	serveLogs(recMethod, reqMethod)
+	if recMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/logs status = %d, want 405", recMethod.Code)
+	}
+
+	reqAuto := httptest.NewRequest(http.MethodGet, "/api/logs", nil)
+	recAuto := httptest.NewRecorder()
+	serveLogs(recAuto, reqAuto)
+	if recAuto.Code != http.StatusOK {
+		t.Fatalf("GET /api/logs status = %d, want 200", recAuto.Code)
+	}
+	var autoPayload struct {
+		Source    string   `json:"source"`
+		JobCount  int      `json:"job_count"`
+		ScanCount int      `json:"scan_count"`
+		Limit     int      `json:"limit"`
+		Lines     []string `json:"lines"`
+	}
+	if err := json.Unmarshal(recAuto.Body.Bytes(), &autoPayload); err != nil {
+		t.Fatal(err)
+	}
+	if autoPayload.Source != "job" || autoPayload.JobCount != 300 || autoPayload.ScanCount != 2 || autoPayload.Limit != 5000 {
+		t.Fatalf("unexpected auto /api/logs metadata: %+v", autoPayload)
+	}
+	if len(autoPayload.Lines) != 300 || !strings.HasSuffix(autoPayload.Lines[0], "job-line-000") || !strings.HasSuffix(autoPayload.Lines[299], "job-line-299") {
+		t.Fatalf("expected all 300 job lines (exceeding 250 tail limit), got len=%d", len(autoPayload.Lines))
+	}
+
+	reqScan := httptest.NewRequest(http.MethodGet, "/api/logs?source=scan", nil)
+	recScan := httptest.NewRecorder()
+	serveLogs(recScan, reqScan)
+	var scanPayload struct {
+		Source string   `json:"source"`
+		Lines  []string `json:"lines"`
+	}
+	if err := json.Unmarshal(recScan.Body.Bytes(), &scanPayload); err != nil {
+		t.Fatal(err)
+	}
+	if scanPayload.Source != "scan" || len(scanPayload.Lines) != 2 || !strings.Contains(scanPayload.Lines[1], "扫描完成") {
+		t.Fatalf("unexpected scan /api/logs payload: %+v", scanPayload)
+	}
+}

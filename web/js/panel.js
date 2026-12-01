@@ -186,6 +186,33 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
+const LOG_ERROR_RE = /✘|错误|失败/;
+const LOG_KEY_RE = /▶|✔|✘|错误|失败|完成|总耗时|阶段占比|开始|结束|跳过|慢会话/;
+
+/** 判定单行运行日志的展示样式类（错误 / 成功 / 阶段标题） */
+function classifyLogLine(line) {
+  const text = String(line || '');
+  if (/✘|\[错误\]|失败/.test(text)) return 'e';
+  if (/✔/.test(text)) return 'o';
+  if (/▶ \[/.test(text)) return 'h';
+  return '';
+}
+
+/** 按级别（all / err / key）与空格分隔关键字筛选日志行列表 */
+function filterLogLines(lines, level, query) {
+  const list = Array.isArray(lines) ? lines : [];
+  const words = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (level === 'all' && !words.length) return list;
+  return list.filter(line => {
+    const text = String(line || '');
+    if (level === 'err' && !LOG_ERROR_RE.test(text)) return false;
+    if (level === 'key' && !LOG_KEY_RE.test(text)) return false;
+    if (!words.length) return true;
+    const lower = text.toLowerCase();
+    return words.every(word => lower.includes(word));
+  });
+}
+
 /** 增量渲染运行日志并按需保持自动滚动到底部（支持由调用方传入预读滚动位置） */
 function renderLog(lines, preReadAtBottom) {
   const log = $('lg'), onlyErrors = $('onlye').checked;
@@ -204,13 +231,13 @@ function renderLog(lines, preReadAtBottom) {
   }
   pendingLogLines = null;
 
-  const isVisible = line => !onlyErrors || /✘|错误|失败/.test(line);
+  const isVisible = line => !onlyErrors || LOG_ERROR_RE.test(line);
   const createFragment = values => {
     const fragment = document.createDocumentFragment();
     for (const line of values) {
       if (!isVisible(line)) continue;
       const item = document.createElement('div');
-      item.className = /✘|\[错误\]|失败/.test(line) ? 'e' : /✔/.test(line) ? 'o' : /▶ \[/.test(line) ? 'h' : '';
+      item.className = classifyLogLine(line);
       item.textContent = line;
       fragment.append(item);
     }

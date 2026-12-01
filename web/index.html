@@ -102,7 +102,7 @@
 <div class="table-wrap" id="wr"><table id="tb"></table></div>
 
 <section class="logbox" id="logbox">
-  <div class="log-h"><b>运行日志</b><span class="grow"></span><label class="check"><input type="checkbox" id="onlye"> 仅错误</label><button class="btn small" data-act="toggleLog">折叠 ▾</button></div>
+  <div class="log-h"><b>运行日志</b><span class="grow"></span><label class="check"><input type="checkbox" id="onlye"> 仅错误</label><button class="btn small" data-act="openFullLog">完整日志</button><button class="btn small" data-act="toggleLog">折叠 ▾</button></div>
   <div id="lg"></div>
 </section>
 
@@ -133,6 +133,23 @@
 
 <dialog class="modal" id="mp" aria-labelledby="mpTitle" closedby="any"><div class="dlg wide"><h3 id="mpTitle">扫描提示</h3><div id="pbody" class="pbody"></div>
   <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mp">关闭</button></div></div></dialog>
+
+<dialog class="modal" id="ml" aria-labelledby="mlTitle" closedby="any"><div class="dlg ml-dlg">
+  <div class="ml-head"><h3 id="mlTitle">完整运行日志</h3><span class="muted" id="mlMeta"></span></div>
+  <div class="ml-bar">
+    <div class="seg" role="group" aria-label="日志来源">
+      <button type="button" id="mlTabJob" data-act="logTab" data-s="job">任务日志</button>
+      <button type="button" id="mlTabScan" data-act="logTab" data-s="scan">扫描日志</button>
+    </div>
+    <select id="mlLevel" aria-label="日志级别筛选"><option value="all">全部日志</option><option value="err">仅错误</option><option value="key">仅阶段与汇总</option></select>
+    <input id="mlQuery" aria-label="日志关键字过滤" placeholder="搜索数据集 / 文件名 / 错误关键字（空格分隔）">
+    <button type="button" class="btn small" id="mlFollowBtn" data-act="logFollow" hidden>跳到最新 ↓</button>
+    <button type="button" class="btn small" data-act="copyFullLog">复制</button>
+    <button type="button" class="btn small" data-act="exportFullLog">导出 .txt</button>
+  </div>
+  <div id="mlBody" class="ml-body"></div>
+  <div class="dlg-f"><span class="muted">内存中最多保留最近 5000 行，不生成本地日志文件；关闭弹窗即释放视图内存</span><span class="grow"></span><button type="button" class="btn" data-act="closeModal" data-m="ml">关闭</button></div>
+</div></dialog>
 
 <dialog class="modal" id="mc" aria-labelledby="mcTitle" closedby="any"><div class="dlg config-dlg">
   <div class="config-head"><div><h3 id="mcTitle">存储与重试配置</h3><div class="muted">修改后立即生效；并发与分片策略由后端自适应调节，运行中的上传不会被中断。</div></div></div>
