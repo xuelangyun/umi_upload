@@ -631,3 +631,60 @@ test("hidden tabs defer progress DOM updates until visibility returns", () => {
   assert.equal(getNode("pct").textContent, "42.5%");
   assert.equal(bar.style.transform, "scaleX(0.4250)");
 });
+
+test("progress containment CSS, in-place nodeValue updates, and rAF coalescing work", () => {
+  const css = fs.readFileSync(path.resolve(__dirname, "..", "web/css/app.css"), "utf8");
+  assert.ok(css.includes(".pp,.metric,.status-line,#lg{contain:layout style paint}"));
+  assert.ok(css.includes(".pct,.metric b{font-variant-numeric:tabular-nums}"));
+
+  let textNodeWrites = 0;
+  let textContentWrites = 0;
+  const textNode = {nodeType: 3, _val: "old"};
+  Object.defineProperty(textNode, "nodeValue", {
+    get() { return this._val; },
+    set(v) { textNodeWrites++; this._val = v; },
+  });
+  const fastPctNode = {
+    firstChild: textNode,
+    childNodes: [textNode],
+    set textContent(_v) { textContentWrites++; },
+    get textContent() { return textNode._val; },
+  };
+  const bar = {style: {transform: ""}, parentNode: {classList: {contains: () => false, toggle() {}}}};
+  const lg = {scrollTop: 0, clientHeight: 100, scrollHeight: 100, children: [], replaceChildren() {}};
+  const nodes = {pct: fastPctNode, bar1: bar, lg, onlye: {checked: false}, spdMetric: {title: ""}};
+  const getNode = id => nodes[id] || (nodes[id] = {textContent: "", style: {}, classList: {contains: () => false, toggle() {}}});
+
+  let scheduled = [];
+  const context = vm.createContext({
+    document: {
+      hidden: false,
+      getElementById: getNode,
+      addEventListener() {},
+      createDocumentFragment() { return {children: [], append(el) { this.children.push(el); }}; },
+      createElement() { return {className: "", textContent: ""}; },
+    },
+    requestAnimationFrame(cb) { scheduled.push(cb); return scheduled.length; },
+    cancelAnimationFrame() {},
+  });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8"), context);
+
+  context.setPanelText("pct", "12.3%");
+  context.setPanelText("pct", "12.3%");
+  assert.equal(textNodeWrites, 1);
+  assert.equal(textContentWrites, 0);
+
+  const mkJob = pct => ({
+    action: "upload",
+    done: false,
+    log: [],
+    prog: {pct, done_n: 0, ds_n: 1, running: 1, ok: 0, fail: 0, sent: 10, total: 20, elapsed: 1, files: 0, total_files: 1, fdone: 0, ftotal: 1, hashed: 0, speed: 100, avg: 100, name: "ds1"},
+  });
+  context.showJob(mkJob(20.0));
+  context.showJob(mkJob(48.0));
+  assert.equal(scheduled.length, 1);
+  scheduled[0]();
+  assert.equal(textNode._val, "48.0%");
+  assert.equal(bar.style.transform, "scaleX(0.4800)");
+});

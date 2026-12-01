@@ -517,6 +517,8 @@ dialog.modal[open]:where(:not([data-closing]))::backdrop{opacity:1}
 }
 
 /* ---- CSS 内容隔离与离屏跳过渲染（优化长任务与 INP） ---- */
+.pp,.metric,.status-line,#lg{contain:layout style paint}
+.pct,.metric b{font-variant-numeric:tabular-nums}
 .table-wrap tbody tr{content-visibility:auto;contain-intrinsic-size:auto 34px}
 #mbody tbody tr{content-visibility:auto;contain-intrinsic-size:auto 28px}
 .dirlist div,.pbody div{content-visibility:auto;contain-intrinsic-size:auto 30px}

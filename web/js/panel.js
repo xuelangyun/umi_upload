@@ -81,16 +81,12 @@ function formatUploadPartInfo(prog) {
 }
 
 let pendingHiddenJob = null;
+let pendingRafJob = null;
+let pendingJobRaf = 0;
 
-/* 进度卡片 + 日志。j = /api/state.job */
-/** 刷新任务进度与日志界面；页面处于后台标签页时暂缓 DOM 更新，切回前台时立即补刷 */
-function showJob(j) {
+/** 实际执行任务进度与日志 DOM 更新 */
+function applyShowJob(j) {
   if (!j) return;
-  if (typeof document !== 'undefined' && document.hidden) {
-    pendingHiddenJob = j;
-    return;
-  }
-  pendingHiddenJob = null;
   const p = j.prog, name = {upload: '上传', verify: '快速校验', verify_deep: '深度校验'}[j.action];
   const log = $('lg'), onlyErrors = $('onlye')?.checked;
   const nextLog = Array.isArray(j.log) ? j.log : [];
@@ -118,6 +114,34 @@ function showJob(j) {
   renderLog(j.log, preReadAtBottom);
 }
 
+/* 进度卡片 + 日志。j = /api/state.job */
+/** 调度任务进度更新：后台标签页暂缓渲染，前台通过 requestAnimationFrame 合并同帧多次更新 */
+function showJob(j) {
+  if (!j) return;
+  if (typeof document !== 'undefined' && document.hidden) {
+    if (pendingJobRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingJobRaf);
+      pendingJobRaf = 0;
+    }
+    pendingRafJob = null;
+    pendingHiddenJob = j;
+    return;
+  }
+  pendingHiddenJob = null;
+  if (typeof requestAnimationFrame !== 'function') {
+    applyShowJob(j);
+    return;
+  }
+  pendingRafJob = j;
+  if (pendingJobRaf) return;
+  pendingJobRaf = requestAnimationFrame(() => {
+    pendingJobRaf = 0;
+    const nextJob = pendingRafJob;
+    pendingRafJob = null;
+    applyShowJob(nextJob);
+  });
+}
+
 let pendingLogLines = null;
 
 function getLogSelection() {
@@ -132,7 +156,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (!document.hidden && pendingHiddenJob) {
       const nextJob = pendingHiddenJob;
       pendingHiddenJob = null;
-      showJob(nextJob);
+      applyShowJob(nextJob);
     }
   });
   document.addEventListener('selectionchange', () => {
@@ -223,9 +247,17 @@ const BW_STATE_LABEL = {
   'increasing-parts': '分片并发已增加',
   'task-limited': '文件不足', 'limit-reached': '达到上限'
 };
+/** 高效更新面板节点文本：单文本节点时直接原地修改 nodeValue，避免重建 Text 节点 */
 function setPanelText(id, value) {
-  const el = $(id), text = String(value);
-  if (el && el.textContent !== text) el.textContent = text;
+  const el = $(id);
+  if (!el) return;
+  const text = String(value);
+  const first = el.firstChild;
+  if (first && first.nodeType === 3 && el.childNodes && el.childNodes.length === 1) {
+    if (first.nodeValue !== text) first.nodeValue = text;
+    return;
+  }
+  if (el.textContent !== text) el.textContent = text;
 }
 
 function setBandwidthText(id, value) {
