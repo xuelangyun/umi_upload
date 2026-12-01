@@ -84,14 +84,26 @@ let pendingHiddenJob = null;
 let pendingRafJob = null;
 let pendingJobRaf = 0;
 
+/** 按当前活动优先级选择运行日志来源：运行中任务 > 运行中扫描 > 最近一次活动日志 */
+function pickActiveLog(scan, job) {
+  if (job && !job.done) return S.jobLog || [];
+  if (scan && scan.running) return S.scanLog || [];
+  const scanLog = S.scanLog || [], jobLog = S.jobLog || [];
+  if (scanLog.length && !jobLog.length) return scanLog;
+  if (jobLog.length && !scanLog.length) return jobLog;
+  const scanAt = Number(scan && scan.t0) || 0;
+  const jobAt = Number(job && job.t0) || Number(job && job.id) || 0;
+  return scanAt >= jobAt ? scanLog : jobLog;
+}
+
 /** 实际执行任务进度与日志 DOM 更新 */
 function applyShowJob(j) {
   if (!j) return;
   const p = j.prog, name = {upload: '上传', verify: '快速校验', verify_deep: '深度校验'}[j.action];
-  const log = $('lg'), onlyErrors = $('onlye')?.checked;
-  const nextLog = Array.isArray(j.log) ? j.log : [];
+  const hasLog = Array.isArray(j.log);
+  const log = hasLog ? $('lg') : null, onlyErrors = hasLog ? $('onlye')?.checked : false;
   // 在任何 DOM 写入之前预先读取滚动位置，避免先写后读触发强制同步布局
-  const preReadAtBottom = log && (nextLog !== S.lastLogSource || onlyErrors !== S.lastLogOnly)
+  const preReadAtBottom = log && (j.log !== S.lastLogSource || onlyErrors !== S.lastLogOnly)
     ? log.scrollTop + log.clientHeight >= log.scrollHeight - 10
     : undefined;
   setPanelText('ptitle', (j.done ? '已完成 · ' : '') + name + ` · 完成 ${p.done_n}/${p.ds_n}` + (j.done ? '' : ` · 进行中 ${p.running}`) + ` · 成功 ${p.ok} 失败 ${p.fail}`);
@@ -111,7 +123,7 @@ function applyShowJob(j) {
   setPanelText('eta', hms(p.elapsed) + ' / ' + (p.eta != null ? hms(p.eta) : '—'));
   setPanelText('pl', j.done ? '已结束 · 平均速度 ' + sz(p.avg) + '/s'
     : `${p.phase}${p.running > 1 ? ` · ${p.running} 个数据集并发` : ''} · 哈希 ${p.total ? (100 * p.hashed / p.total).toFixed(0) : 0}% · ${p.file || p.name}` + (p.raw ? ` ｜ ${p.raw}` : ''));
-  renderLog(j.log, preReadAtBottom);
+  if (hasLog) renderLog(j.log, preReadAtBottom);
 }
 
 /* 进度卡片 + 日志。j = /api/state.job */

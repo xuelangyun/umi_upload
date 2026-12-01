@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 const (
-	sseUpdateInterval    = 500 * time.Millisecond
-	sseMinNotifyInterval = 500 * time.Millisecond
+	sseUpdateInterval    = 250 * time.Millisecond
+	sseMinNotifyInterval = 250 * time.Millisecond
 	sseHeartbeatInterval = 15 * time.Second
 	sseClientBuffer      = 8
 	sseWriteTimeout      = 10 * time.Second
@@ -20,10 +21,33 @@ const (
 )
 
 type sseSubscriber struct {
-	events      chan []byte
-	state       []byte
-	jobID       string
-	logSequence uint64
+	events          chan []byte
+	state           []byte
+	jobID           string
+	logSequence     uint64
+	scanID          int
+	scanLogSequence uint64
+}
+
+// liveStateSnapshot 封装单次 SSE/HTTP 实时状态快照及其扫描/任务日志增量元数据。
+type liveStateSnapshot struct {
+	Scan           map[string]any
+	Job            map[string]any
+	DatasetVersion uint64
+	JobID          string
+	JobLogSeq      uint64
+	JobLogs        []string
+	ScanID         int
+	ScanLogSeq     uint64
+	ScanLogs       []string
+}
+
+// sseLogUpdate 描述单个订阅者在本次推送中的任务与扫描日志增量。
+type sseLogUpdate struct {
+	JobDelta  []string
+	JobReset  bool
+	ScanDelta []string
+	ScanReset bool
 }
 
 type sseHub struct {
@@ -93,41 +117,80 @@ func (h *sseHub) needsLogsLocked(jobID string, logSequence uint64) bool {
 	return false
 }
 
-// buildLiveStateSnapshot 组装实时推送所需的精简状态快照，按需复制日志切片以降低锁内分配。
-func buildLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) (map[string]any, string, uint64, []string) {
+// needsScanLogsLocked 判断在当前已加锁的订阅者集合中是否有人需要同步扫描日志增量。
+func (h *sseHub) needsScanLogsLocked(scanID int, scanLogSequence uint64) bool {
+	for sub := range h.clients {
+		if sub.scanID != scanID || sub.scanLogSequence != scanLogSequence {
+			return true
+		}
+	}
+	return false
+}
+
+// captureLiveStateSnapshot 组装实时推送所需的精简状态快照，按需复制任务与扫描日志切片以降低锁内分配。
+func captureLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) liveStateSnapshot {
 	scan := ScanView()
 
 	PL.Lock()
 	current := selectCurrentJobLocked()
 	var jobID, action string
+	var jobT0 float64
 	var done bool
 	var logSequence uint64
 	var logs []string
 	if current != nil {
 		jobID = current.ID
 		action = current.Action
+		jobT0 = current.T0
 		done = current.Done
 		logSequence = current.logSequence
 		if alwaysCopyLogs || (h != nil && h.needsLogsLocked(jobID, logSequence)) {
 			logs = append([]string(nil), current.Log...)
 		}
 	}
+	scanID := Scan.ID
+	scanLogSeq := Scan.logSequence
+	var scanLogs []string
+	if alwaysCopyLogs || (h != nil && h.needsScanLogsLocked(scanID, scanLogSeq)) {
+		scanLogs = append([]string(nil), Scan.Log...)
+	}
 	PL.Unlock()
 
-	var jobValue any
+	var jobMap map[string]any
 	if current != nil {
-		jobValue = map[string]any{
+		jobMap = map[string]any{
 			"id":     jobID,
 			"action": action,
+			"t0":     jobT0,
 			"done":   done,
 			"prog":   ProgView(current),
 		}
 	}
+	return liveStateSnapshot{
+		Scan:           scan,
+		Job:            jobMap,
+		DatasetVersion: datasetRowsVersion(),
+		JobID:          jobID,
+		JobLogSeq:      logSequence,
+		JobLogs:        logs,
+		ScanID:         scanID,
+		ScanLogSeq:     scanLogSeq,
+		ScanLogs:       scanLogs,
+	}
+}
+
+// buildLiveStateSnapshot 组装实时推送所需的精简状态快照，保留旧返回形式以兼容既有调用方。
+func buildLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) (map[string]any, string, uint64, []string) {
+	snap := captureLiveStateSnapshot(h, alwaysCopyLogs)
+	var jobValue any
+	if snap.Job != nil {
+		jobValue = snap.Job
+	}
 	return map[string]any{
-		"scan":            scan,
+		"scan":            snap.Scan,
 		"job":             jobValue,
-		"dataset_version": datasetRowsVersion(),
-	}, jobID, logSequence, logs
+		"dataset_version": snap.DatasetVersion,
+	}, snap.JobID, snap.JobLogSeq, snap.JobLogs
 }
 
 // sseLogDelta uses each job's monotonic log sequence to find unseen lines.
@@ -184,27 +247,82 @@ func encodeSSEState(state map[string]any, delta []string, reset bool) ([]byte, e
 	return frame, nil
 }
 
+// encodeLiveSSEFrame 将状态快照以及任务/扫描日志增量编码为单帧 SSE 事件数据。
+func encodeLiveSSEFrame(snap liveStateSnapshot, update sseLogUpdate) ([]byte, error) {
+	scanWithLog := make(map[string]any, len(snap.Scan)+2)
+	for key, value := range snap.Scan {
+		scanWithLog[key] = value
+	}
+	scanWithLog["log"] = update.ScanDelta
+	scanWithLog["log_reset"] = update.ScanReset
+
+	var jobValue any
+	if snap.Job != nil {
+		jobWithLog := make(map[string]any, len(snap.Job)+2)
+		for key, value := range snap.Job {
+			jobWithLog[key] = value
+		}
+		jobWithLog["log"] = update.JobDelta
+		jobWithLog["log_reset"] = update.JobReset
+		jobValue = jobWithLog
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"scan":            scanWithLog,
+		"job":             jobValue,
+		"dataset_version": snap.DatasetVersion,
+	})
+	if err != nil {
+		return nil, err
+	}
+	frame := make([]byte, 0, len(raw)+24)
+	frame = append(frame, "event: state\ndata: "...)
+	frame = append(frame, raw...)
+	frame = append(frame, '\n', '\n')
+	return frame, nil
+}
+
+// snapshotBaseJSON 序列化用于变更对比的精简状态基线 JSON（不含各订阅者独立的日志增量）。
+func snapshotBaseJSON(snap liveStateSnapshot) ([]byte, error) {
+	var jobValue any
+	if snap.Job != nil {
+		jobValue = snap.Job
+	}
+	return json.Marshal(map[string]any{
+		"scan":            snap.Scan,
+		"job":             jobValue,
+		"dataset_version": snap.DatasetVersion,
+	})
+}
+
 // subscribe registers a client with its own delta baseline and an initial
 // complete live snapshot. A new client cannot inherit another client's log
 // cursor and therefore cannot see duplicate or missing log lines.
 func (h *sseHub) subscribe() (<-chan []byte, func(), error) {
 	h.mu.Lock()
-	state, jobID, logSequence, logs := buildLiveStateSnapshot(h, true)
-	stateJSON, err := json.Marshal(state)
+	snap := captureLiveStateSnapshot(h, true)
+	stateJSON, err := snapshotBaseJSON(snap)
 	if err != nil {
 		h.mu.Unlock()
 		return nil, nil, err
 	}
-	frame, err := encodeSSEState(state, tailLog(logs), true)
+	frame, err := encodeLiveSSEFrame(snap, sseLogUpdate{
+		JobDelta:  tailLog(snap.JobLogs),
+		JobReset:  true,
+		ScanDelta: tailLog(snap.ScanLogs),
+		ScanReset: true,
+	})
 	if err != nil {
 		h.mu.Unlock()
 		return nil, nil, err
 	}
 	sub := &sseSubscriber{
-		events:      make(chan []byte, sseClientBuffer),
-		state:       stateJSON,
-		jobID:       jobID,
-		logSequence: logSequence,
+		events:          make(chan []byte, sseClientBuffer),
+		state:           stateJSON,
+		jobID:           snap.JobID,
+		logSequence:     snap.JobLogSeq,
+		scanID:          snap.ScanID,
+		scanLogSequence: snap.ScanLogSeq,
 	}
 	sub.events <- frame
 	h.clients[sub] = struct{}{}
@@ -215,14 +333,21 @@ func (h *sseHub) subscribe() (<-chan []byte, func(), error) {
 		ctx = context.Background()
 	}
 	h.once.Do(func() { go h.run(ctx) })
+	// 若已有扫描或任务在运行，唤醒主循环以按需开启 250ms 定时器。
+	h.notifyChange()
 
 	unsubscribe := func() {
 		h.mu.Lock()
+		emptyAfter := false
 		if _, exists := h.clients[sub]; exists {
 			delete(h.clients, sub)
 			close(sub.events)
+			emptyAfter = len(h.clients) == 0
 		}
 		h.mu.Unlock()
+		if emptyAfter {
+			h.notifyChange()
+		}
 	}
 	return sub.events, unsubscribe, nil
 }
@@ -257,23 +382,95 @@ func (h *sseHub) publishLocked(state map[string]any, jobID string, logSequence u
 	}
 }
 
+// publishSnapshotLocked 向所有订阅者分发包含任务与扫描日志增量的状态快照，慢消费者将被断开回收。
+func (h *sseHub) publishSnapshotLocked(snap liveStateSnapshot) {
+	stateJSON, err := snapshotBaseJSON(snap)
+	if err != nil {
+		return
+	}
+	scanKey := strconv.Itoa(snap.ScanID)
+	for sub := range h.clients {
+		jobDelta, jobReset := sseLogDelta(sub.jobID, sub.logSequence, snap.JobID, snap.JobLogSeq, snap.JobLogs)
+		scanDelta, scanReset := sseLogDelta(strconv.Itoa(sub.scanID), sub.scanLogSequence, scanKey, snap.ScanLogSeq, snap.ScanLogs)
+		if bytes.Equal(sub.state, stateJSON) && !jobReset && len(jobDelta) == 0 && !scanReset && len(scanDelta) == 0 {
+			continue
+		}
+		frame, err := encodeLiveSSEFrame(snap, sseLogUpdate{
+			JobDelta:  jobDelta,
+			JobReset:  jobReset,
+			ScanDelta: scanDelta,
+			ScanReset: scanReset,
+		})
+		if err != nil {
+			continue
+		}
+		select {
+		case sub.events <- frame:
+			sub.state = append(sub.state[:0], stateJSON...)
+			sub.jobID = snap.JobID
+			sub.logSequence = snap.JobLogSeq
+			sub.scanID = snap.ScanID
+			sub.scanLogSequence = snap.ScanLogSeq
+		default:
+			delete(h.clients, sub)
+			close(sub.events)
+		}
+	}
+}
+
 func (h *sseHub) publishCurrent() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.clients) == 0 {
 		return
 	}
-	state, jobID, logSequence, logs := buildLiveStateSnapshot(h, false)
-	h.publishLocked(state, jobID, logSequence, logs)
+	snap := captureLiveStateSnapshot(h, false)
+	h.publishSnapshotLocked(snap)
 }
 
-// run 运行 SSE 推送主循环，支持定时刷新与 100ms 节流合并的即时变更推送。
+// hasClients 返回当前是否仍有已连接的 SSE 订阅客户端。
+func (h *sseHub) hasClients() bool {
+	h.mu.Lock()
+	n := len(h.clients)
+	h.mu.Unlock()
+	return n > 0
+}
+
+// hasActiveSSEWork 判断后台是否存在正在进行的扫描或上传/校验任务。
+func hasActiveSSEWork() bool {
+	PL.Lock()
+	active := Scan.Running || AnyJobRunningLocked()
+	PL.Unlock()
+	return active
+}
+
+// run 运行 SSE 推送主循环：仅在存在活跃扫描/任务且有订阅者时开启 250ms 定时器，空闲期彻底停表纯事件等待。
 func (h *sseHub) run(ctx context.Context) {
-	ticker := time.NewTicker(sseUpdateInterval)
-	defer ticker.Stop()
+	var activeTicker *time.Ticker
+	var tickCh <-chan time.Time
 	var coalesceTimer *time.Timer
 	var coalesceCh <-chan time.Time
 	var lastPush time.Time
+
+	stopTicker := func() {
+		if activeTicker != nil {
+			activeTicker.Stop()
+			activeTicker = nil
+			tickCh = nil
+		}
+	}
+	defer stopTicker()
+
+	syncTicker := func() {
+		if h.hasClients() && hasActiveSSEWork() {
+			if activeTicker == nil {
+				activeTicker = time.NewTicker(sseUpdateInterval)
+				tickCh = activeTicker.C
+			}
+			return
+		}
+		stopTicker()
+	}
 
 	flush := func() {
 		if coalesceTimer != nil {
@@ -282,7 +479,10 @@ func (h *sseHub) run(ctx context.Context) {
 		}
 		lastPush = time.Now()
 		h.publishCurrent()
+		syncTicker()
 	}
+
+	syncTicker()
 
 	for {
 		select {
@@ -290,6 +490,7 @@ func (h *sseHub) run(ctx context.Context) {
 			if coalesceTimer != nil {
 				coalesceTimer.Stop()
 			}
+			stopTicker()
 			h.mu.Lock()
 			for sub := range h.clients {
 				delete(h.clients, sub)
@@ -297,7 +498,7 @@ func (h *sseHub) run(ctx context.Context) {
 			}
 			h.mu.Unlock()
 			return
-		case <-ticker.C:
+		case <-tickCh:
 			flush()
 		case <-coalesceCh:
 			flush()
@@ -388,9 +589,16 @@ func serveEvents(w http.ResponseWriter, r *http.Request) {
 // liveHTTPStateSnapshot adds the bounded log tail needed by HTTP fallback.
 // It excludes metadata and the potentially large dataset list.
 func liveHTTPStateSnapshot() map[string]any {
-	state, _, _, logs := buildLiveStateSnapshot(nil, true)
-	if job, ok := state["job"].(map[string]any); ok {
-		job["log"] = tailLog(logs)
+	snap := captureLiveStateSnapshot(nil, true)
+	snap.Scan["log"] = tailLog(snap.ScanLogs)
+	var jobValue any
+	if snap.Job != nil {
+		snap.Job["log"] = tailLog(snap.JobLogs)
+		jobValue = snap.Job
 	}
-	return state
+	return map[string]any{
+		"scan":            snap.Scan,
+		"job":             jobValue,
+		"dataset_version": snap.DatasetVersion,
+	}
 }

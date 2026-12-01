@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -562,10 +563,27 @@ func relID(rel string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// inspectTiming 记录单个会话统计阶段的子项耗时明细。
+type inspectTiming struct {
+	Name   string
+	Total  time.Duration
+	Sig    time.Duration
+	Conf   time.Duration
+	Stats  time.Duration
+	UMI    time.Duration
+	Cached bool
+}
+
 // Inspect builds a DatasetRecord from a discovered DatasetMeta, reusing cached stats when SessionSig matches.
 func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
-	if AppCtx.Err() != nil {
-		return nil
+	rec, _ := inspectWithTiming(ds, prev, pad)
+	return rec
+}
+
+// inspectWithTiming 统计单个会话信息并返回各子步骤耗时，供扫描耗时分析汇总。
+func inspectWithTiming(ds *DatasetMeta, prev *DatasetRecord, pad bool) (*DatasetRecord, inspectTiming) {
+	if ds == nil || AppCtx.Err() != nil {
+		return nil, inspectTiming{}
 	}
 	inspectStarted := time.Now()
 	src := ds.Source
@@ -575,7 +593,7 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 	sig := sessionSignature(src, rootEntries)
 	sigElapsed := time.Since(sigStarted)
 	if AppCtx.Err() != nil {
-		return nil
+		return nil, inspectTiming{}
 	}
 	fmtName := ds.Fmt
 	if fmtName == "" {
@@ -597,7 +615,7 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 		st := statsWithEntries(src, ds.Name, false, rootEntries)
 		statsElapsed = time.Since(statsStarted)
 		if AppCtx.Err() != nil {
-			return nil
+			return nil, inspectTiming{}
 		}
 		task := ""
 		startStr := ""
@@ -621,13 +639,13 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 		conf := ReadConf(src, fmtName)
 		confElapsed = time.Since(confStarted)
 		if AppCtx.Err() != nil {
-			return nil
+			return nil, inspectTiming{}
 		}
 		statsStarted := time.Now()
 		st := statsWithEntries(src, ds.Name, fmtName == "isuit", rootEntries)
 		statsElapsed = time.Since(statsStarted)
 		if AppCtx.Err() != nil {
-			return nil
+			return nil, inspectTiming{}
 		}
 		if fmtName == "umi_v3" {
 			umiStarted := time.Now()
@@ -747,13 +765,22 @@ func Inspect(ds *DatasetMeta, prev *DatasetRecord, pad bool) *DatasetRecord {
 	rec.PRTDir = prtDir
 	rec.Sig = sig
 
-	if elapsed := time.Since(inspectStarted); elapsed >= 100*time.Millisecond {
+	elapsed := time.Since(inspectStarted)
+	if elapsed >= 100*time.Millisecond {
 		log.Printf("scan: slow_inspect name=%q total=%s sig=%s conf=%s stats=%s umi_times=%s cached=%t",
 			ds.Name, elapsed.Round(time.Millisecond), sigElapsed.Round(time.Millisecond),
 			confElapsed.Round(time.Millisecond), statsElapsed.Round(time.Millisecond),
 			umiElapsed.Round(time.Millisecond), rec.Cached)
 	}
-	return &rec
+	return &rec, inspectTiming{
+		Name:   ds.Name,
+		Total:  elapsed,
+		Sig:    sigElapsed,
+		Conf:   confElapsed,
+		Stats:  statsElapsed,
+		UMI:    umiElapsed,
+		Cached: rec.Cached,
+	}
 }
 
 type FoundTypeDir struct {
@@ -886,6 +913,49 @@ func uniqueScanRecords(recs []*DatasetRecord) (map[string]*DatasetRecord, []*Dat
 	return seen, ordered, problems
 }
 
+// ScanLog 向当前扫描状态追加一条带时间戳的网页运行日志。
+func ScanLog(text string) {
+	ts := time.Now().In(TZ).Format("15:04:05")
+	line := fmt.Sprintf("[%s] [扫描] %s", ts, text)
+	PL.Lock()
+	Scan.Log = append(Scan.Log, line)
+	Scan.logSequence++
+	if len(Scan.Log) > sseLogHistoryLimit {
+		Scan.Log = append([]string(nil), Scan.Log[len(Scan.Log)-sseLogHistoryLimit:]...)
+	}
+	PL.Unlock()
+}
+
+// ScanLogTail 复制并返回当前扫描日志末尾（受 sseLogLimit 限制）。
+func ScanLogTail() []string {
+	PL.Lock()
+	lines := tailLog(Scan.Log)
+	PL.Unlock()
+	return lines
+}
+
+// formatScanDuration 将扫描阶段耗时格式化为紧凑可读的毫秒或秒文本。
+func formatScanDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0ms"
+	}
+	if d < time.Millisecond {
+		return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond))
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Round(time.Millisecond)/time.Millisecond)
+	}
+	return fmt.Sprintf("%.2fs", d.Seconds())
+}
+
+// scanPercent 计算部分耗时占总耗时的百分比（0-100）。
+func scanPercent(part time.Duration, total time.Duration) float64 {
+	if total <= 0 || part <= 0 {
+		return 0
+	}
+	return float64(part) * 100 / float64(total)
+}
+
 func RunScan(opts ScanOpts, roots []string) {
 	var res *ScanResult
 	defer func() {
@@ -898,10 +968,28 @@ func RunScan(opts ScanOpts, roots []string) {
 		NotifySSE()
 	}()
 
+	scanStarted := time.Now()
+	modeLabel := "增量缓存"
+	if opts.Full {
+		modeLabel = "完整重算"
+	}
 	cfg := ApplyCfg()
 	city := strings.TrimSpace(opts.City)
 	room := strings.TrimSpace(opts.Room)
 	hasOv := city != "" && room != ""
+	var optFlags []string
+	if opts.Pad {
+		optFlags = append(optFlags, "补零")
+	}
+	if hasOv {
+		optFlags = append(optFlags, fmt.Sprintf("覆盖PRT=%s/%s", city, room))
+	}
+	extraOpt := ""
+	if len(optFlags) > 0 {
+		extraOpt = " · " + strings.Join(optFlags, " · ")
+	}
+	ScanLog(fmt.Sprintf("▶ [开始] 根目录 %d 个（%s%s）", len(roots), modeLabel, extraOpt))
+
 	var problems []string
 	if (city != "" || room != "") && !hasOv {
 		problems = append(problems, "城市和房间号需同时填写才会覆盖本地路径里的 PRT 目录，已忽略")
@@ -941,6 +1029,7 @@ func RunScan(opts ScanOpts, roots []string) {
 
 	findElapsed := time.Since(findStarted)
 	log.Printf("scan: find_dirs elapsed=%s roots=%d routes=%d", findElapsed.Round(time.Millisecond), len(roots), len(routes))
+	ScanLog(fmt.Sprintf("查找目录：%s（根目录 %d，命中 %d 个类型目录）", formatScanDuration(findElapsed), len(roots), len(routes)))
 
 	PL.Lock()
 	Scan.Stage = "识别数据集"
@@ -957,6 +1046,7 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 	discoverElapsed := time.Since(discoverStarted)
 	log.Printf("scan: discover elapsed=%s datasets=%d problems=%d", discoverElapsed.Round(time.Millisecond), len(metas), len(discProbs))
+	ScanLog(fmt.Sprintf("识别数据集：%s（发现 %d 个会话，问题 %d 个）", formatScanDuration(discoverElapsed), len(metas), len(discProbs)))
 	if AppCtx.Err() != nil {
 		return
 	}
@@ -981,6 +1071,7 @@ func RunScan(opts ScanOpts, roots []string) {
 		workers = 32
 	}
 	recs := make([]*DatasetRecord, len(metas))
+	timings := make([]inspectTiming, len(metas))
 	inspectStarted := time.Now()
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -1005,8 +1096,9 @@ func RunScan(opts ScanOpts, roots []string) {
 		go func(i int, meta *DatasetMeta) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r := Inspect(meta, prevBySrc[meta.Source], opts.Pad)
+			r, timing := inspectWithTiming(meta, prevBySrc[meta.Source], opts.Pad)
 			recs[i] = r
+			timings[i] = timing
 			PL.Lock()
 			Scan.Done++
 			PL.Unlock()
@@ -1020,12 +1112,43 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 
 	cached := 0
-	for _, r := range recs {
+	var sigTotal, confTotal, statsTotal, umiTotal time.Duration
+	var slowTimings []inspectTiming
+	for idx, r := range recs {
+		timing := timings[idx]
+		sigTotal += timing.Sig
+		confTotal += timing.Conf
+		statsTotal += timing.Stats
+		umiTotal += timing.UMI
+		if timing.Total >= 100*time.Millisecond {
+			slowTimings = append(slowTimings, timing)
+		}
 		if r != nil && r.Cached {
 			cached++
 			r.Cached = false
 		}
 	}
+	freshScanned := len(recs) - cached
+	ScanLog(fmt.Sprintf("统计会话：%s（共 %d 个：重算 %d · 缓存 %d，并发 %d；累计细分：签名 %s / 配置 %s / 统计 %s / UMI时长 %s）",
+		formatScanDuration(inspectElapsed), len(metas), freshScanned, cached, workers,
+		formatScanDuration(sigTotal), formatScanDuration(confTotal), formatScanDuration(statsTotal), formatScanDuration(umiTotal)))
+	if len(slowTimings) > 0 {
+		sort.Slice(slowTimings, func(i, j int) bool {
+			return slowTimings[i].Total > slowTimings[j].Total
+		})
+		limit := len(slowTimings)
+		if limit > 3 {
+			limit = 3
+		}
+		var topParts []string
+		for _, item := range slowTimings[:limit] {
+			topParts = append(topParts, fmt.Sprintf("%s %s（统计 %s/UMI %s）",
+				item.Name, formatScanDuration(item.Total), formatScanDuration(item.Stats), formatScanDuration(item.UMI)))
+		}
+		ScanLog(fmt.Sprintf("慢会话 Top%d（共 %d 个 ≥100ms）：%s", limit, len(slowTimings), strings.Join(topParts, "；")))
+	}
+
+	postStarted := time.Now()
 	seen, ordered, duplicateProblems := uniqueScanRecords(recs)
 	problems = append(problems, duplicateProblems...)
 	over := 0
@@ -1039,6 +1162,7 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 
 	misplacedMKDirs := FindMisplacedMKDirsInNormalDirs(normalDirs)
+	postElapsed := time.Since(postStarted)
 	allProbs := append(append([]string{}, problems...), discProbs...)
 	PL.Lock()
 	Datasets = seen
@@ -1049,7 +1173,10 @@ func RunScan(opts ScanOpts, roots []string) {
 
 	saveStarted := time.Now()
 	saveErr := SaveDatasets(ordered)
-	log.Printf("scan: save elapsed=%s records=%d", time.Since(saveStarted).Round(time.Millisecond), len(ordered))
+	saveElapsed := time.Since(saveStarted)
+	log.Printf("scan: save elapsed=%s records=%d", saveElapsed.Round(time.Millisecond), len(ordered))
+	ScanLog(fmt.Sprintf("保存结果：%s（写入 %d 条，整理检查 %s）",
+		formatScanDuration(saveElapsed), len(ordered), formatScanDuration(postElapsed)))
 
 	overCount := 0
 	if hasOv {
@@ -1059,7 +1186,7 @@ func RunScan(opts ScanOpts, roots []string) {
 		Count:      len(seen),
 		Problems:   len(allProbs),
 		Cached:     cached,
-		Scanned:    len(recs) - cached,
+		Scanned:    freshScanned,
 		Overridden: overCount,
 	}
 	if saveErr != nil {
@@ -1069,5 +1196,15 @@ func RunScan(opts ScanOpts, roots []string) {
 		PL.Unlock()
 		res.Problems++
 		res.Error = msg
+		ScanLog("✘ " + msg)
 	}
+
+	totalElapsed := time.Since(scanStarted)
+	ScanLog(fmt.Sprintf("✔ 扫描完成：总耗时 %s｜阶段占比：查找目录 %s(%.0f%%) · 识别 %s(%.0f%%) · 统计 %s(%.0f%%) · 保存 %s(%.0f%%)｜会话 %d（重算 %d / 缓存 %d，问题 %d）",
+		formatScanDuration(totalElapsed),
+		formatScanDuration(findElapsed), scanPercent(findElapsed, totalElapsed),
+		formatScanDuration(discoverElapsed), scanPercent(discoverElapsed, totalElapsed),
+		formatScanDuration(inspectElapsed), scanPercent(inspectElapsed, totalElapsed),
+		formatScanDuration(saveElapsed+postElapsed), scanPercent(saveElapsed+postElapsed, totalElapsed),
+		len(seen), freshScanned, cached, res.Problems))
 }

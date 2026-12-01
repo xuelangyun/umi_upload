@@ -1251,6 +1251,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 		}
 		PL.Unlock()
 		StartMu.Unlock()
+		NotifySSE()
 
 		opts := ScanOpts{
 			City: strOr(body["city"], ""),
@@ -1426,6 +1427,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 		PL.Lock()
 		Jobs = map[string]*Job{job.ID: job}
 		PL.Unlock()
+		NotifySSE()
 
 		go func() {
 			defer activeWork.End()
@@ -1797,11 +1799,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 		}
 		c := ActiveCfg()
 		PL.Lock()
-		var curJ *Job
-		for _, j := range Jobs {
-			curJ = j
-			break
-		}
+		curJ := selectCurrentJobLocked()
 		probs := make([]string, len(Problems))
 		copy(probs, Problems)
 		mkMoveCount := len(MisplacedMKDirs)
@@ -1812,6 +1810,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 			PL.Lock()
 			jID := curJ.ID
 			jAct := curJ.Action
+			jT0 := curJ.T0
 			jDone := curJ.Done
 			logLines := curJ.Log
 			if len(logLines) > 250 {
@@ -1823,12 +1822,15 @@ func NewHandler(webFS fs.FS) http.Handler {
 			jobVal = map[string]any{
 				"id":     jID,
 				"action": jAct,
+				"t0":     jT0,
 				"done":   jDone,
 				"log":    logCopy,
 				"prog":   ProgView(curJ),
 			}
 		}
 
+		scanView := ScanView()
+		scanView["log"] = ScanLogTail()
 		out := map[string]any{
 			"problems": probs,
 			"db":       DBPath,
@@ -1836,7 +1838,7 @@ func NewHandler(webFS fs.FS) http.Handler {
 			"roots":    listRootPaths(),
 			"method":   "sdk",
 			"order":    EffectiveOrder(c),
-			"scan":     ScanView(),
+			"scan":     scanView,
 			"unit":     c["ossutil_unit"],
 			"ds_jobs":  c["ds_jobs"],
 			"buckets":       BucketsMap(c),

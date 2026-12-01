@@ -222,14 +222,16 @@ type ScanResult struct {
 }
 
 type ScanState struct {
-	ID      int         `json:"id"`
-	Running bool        `json:"running"`
-	Stage   string      `json:"stage"`
-	Done    int         `json:"done"`
-	Total   int         `json:"total"`
-	T0      float64     `json:"t0"`
-	T1      float64     `json:"t1"`
-	Result  *ScanResult `json:"result"`
+	ID          int         `json:"id"`
+	Running     bool        `json:"running"`
+	Stage       string      `json:"stage"`
+	Done        int         `json:"done"`
+	Total       int         `json:"total"`
+	T0          float64     `json:"t0"`
+	T1          float64     `json:"t1"`
+	Result      *ScanResult `json:"result"`
+	Log         []string    `json:"-"` // 扫描过程与耗时分析日志
+	logSequence uint64      // 扫描日志单调递增序号
 }
 
 func AnyJobRunningLocked() bool {

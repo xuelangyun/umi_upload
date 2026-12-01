@@ -287,3 +287,177 @@ func TestSSEHubNotifyPushesImmediately(t *testing.T) {
 		t.Fatal("expected notifyChange() to push frame before periodic ticker interval")
 	}
 }
+
+// parseSSEStateFrame 解析单条 SSE event: state 帧中的 JSON 负载。
+func parseSSEStateFrame(t *testing.T, frame []byte) map[string]any {
+	t.Helper()
+	for _, line := range strings.Split(string(frame), "\n") {
+		if strings.HasPrefix(line, "data: ") {
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil {
+				t.Fatalf("decode SSE frame failed: %v", err)
+			}
+			return payload
+		}
+	}
+	t.Fatalf("SSE frame missing data line: %q", frame)
+	return nil
+}
+
+func TestSSEHubStopsTickerWhenIdleAndWakesOnActiveWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	PL.Lock()
+	oldJobs := Jobs
+	oldScan := Scan
+	Jobs = map[string]*Job{}
+	Scan = ScanState{ID: 1, Stage: "空闲"}
+	PL.Unlock()
+	defer func() {
+		PL.Lock()
+		Jobs = oldJobs
+		Scan = oldScan
+		PL.Unlock()
+	}()
+
+	h := newSSEHub()
+	sub := &sseSubscriber{events: make(chan []byte, 8), scanID: 1}
+	h.mu.Lock()
+	h.clients[sub] = struct{}{}
+	h.mu.Unlock()
+	go h.run(ctx)
+
+	// 空闲期即使状态字段变化，未触发 notifyChange 时定时器也应保持关闭（超过 250ms 不应轮询推送）。
+	PL.Lock()
+	Scan.Stage = "空闲变化-不应自动轮询"
+	PL.Unlock()
+	select {
+	case frame := <-sub.events:
+		t.Fatalf("expected no periodic SSE push while idle, got %q", frame)
+	case <-time.After(350 * time.Millisecond):
+	}
+
+	// 启动任务并触发事件通知，应立即推送并开启 250ms 定时器。
+	job := &Job{ID: "j-tick", Action: "upload", T0: 100, TotalUnits: 100, Units: []int64{100}, M: NewMeter()}
+	PL.Lock()
+	Jobs["j-tick"] = job
+	PL.Unlock()
+	h.notifyChange()
+
+	select {
+	case frame := <-sub.events:
+		if !strings.Contains(string(frame), "j-tick") {
+			t.Fatalf("unexpected initial active SSE payload: %q", frame)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected immediate push when job started")
+	}
+
+	// 活跃期未调用 notifyChange，修改进度后应在 250ms 周期内自动推送。
+	PL.Lock()
+	job.Base = 40
+	PL.Unlock()
+	select {
+	case frame := <-sub.events:
+		if !strings.Contains(string(frame), `"pct":40`) {
+			t.Fatalf("expected 250ms ticker update with pct 40, got %q", frame)
+		}
+	case <-time.After(450 * time.Millisecond):
+		t.Fatal("expected 250ms periodic SSE push during active job")
+	}
+
+	// 任务完成后通过 notifyChange 推送终态，并重新停掉定时器。
+	PL.Lock()
+	job.Done = true
+	PL.Unlock()
+	h.notifyChange()
+
+	select {
+	case frame := <-sub.events:
+		if !strings.Contains(string(frame), `"done":true`) {
+			t.Fatalf("expected final done:true SSE payload, got %q", frame)
+		}
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("expected notified done state")
+	}
+
+	// 任务完成后回到空闲期，未调用 notifyChange 时即使修改状态也不应再定时轮询。
+	PL.Lock()
+	Scan.Stage = "任务完成后再次空闲变化"
+	PL.Unlock()
+	select {
+	case frame := <-sub.events:
+		t.Fatalf("expected periodic SSE ticker to stop after completion, got %q", frame)
+	case <-time.After(350 * time.Millisecond):
+	}
+}
+
+func TestSSEHubStreamsScanTimingLogs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	PL.Lock()
+	oldJobs := Jobs
+	oldScan := Scan
+	Jobs = map[string]*Job{}
+	Scan = ScanState{ID: 10, Running: true, Stage: "查找目录", T0: 50}
+	PL.Unlock()
+	defer func() {
+		PL.Lock()
+		Jobs = oldJobs
+		Scan = oldScan
+		PL.Unlock()
+	}()
+
+	ScanLog("▶ [开始] 根目录 1 个（增量缓存）")
+
+	h := newSSEHub()
+	sub := &sseSubscriber{events: make(chan []byte, 8)}
+	h.mu.Lock()
+	snap := captureLiveStateSnapshot(h, true)
+	sub.scanID = snap.ScanID
+	sub.scanLogSequence = snap.ScanLogSeq
+	sub.state, _ = snapshotBaseJSON(snap)
+	h.clients[sub] = struct{}{}
+	h.mu.Unlock()
+	go h.run(ctx)
+
+	ScanLog("查找目录：12ms（根目录 1，命中 2 个类型目录）")
+	h.notifyChange()
+
+	var deltaFrame []byte
+	select {
+	case deltaFrame = <-sub.events:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("expected scan log delta frame")
+	}
+	payload := parseSSEStateFrame(t, deltaFrame)
+	scanMap := payload["scan"].(map[string]any)
+	if reset, _ := scanMap["log_reset"].(bool); reset {
+		t.Fatalf("expected incremental scan log update, got log_reset=true")
+	}
+	logs := scanMap["log"].([]any)
+	if len(logs) != 1 || !strings.Contains(logs[0].(string), "查找目录：12ms") {
+		t.Fatalf("unexpected scan delta logs: %#v", logs)
+	}
+
+	// 切换到下一次扫描 ID 后，log_reset 应置为 true。
+	PL.Lock()
+	Scan = ScanState{ID: 11, Running: true, Stage: "准备", T0: 60}
+	PL.Unlock()
+	ScanLog("▶ [开始] 根目录 1 个（完整重算）")
+	h.notifyChange()
+
+	var resetFrame []byte
+	select {
+	case resetFrame = <-sub.events:
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("expected scan reset frame")
+	}
+	resetPayload := parseSSEStateFrame(t, resetFrame)
+	resetScan := resetPayload["scan"].(map[string]any)
+	if reset, _ := resetScan["log_reset"].(bool); !reset {
+		t.Fatalf("expected log_reset=true when scan ID advances, got %v", resetScan["log_reset"])
+	}
+}

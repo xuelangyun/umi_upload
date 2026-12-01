@@ -688,3 +688,49 @@ test("progress containment CSS, in-place nodeValue updates, and rAF coalescing w
   assert.equal(textNode._val, "48.0%");
   assert.equal(bar.style.transform, "scaleX(0.4800)");
 });
+
+test("pickActiveLog switches between active jobs, scans, and recent history", () => {
+  const bar = {style: {transform: ""}, parentNode: {classList: {contains: () => false, toggle() {}}}};
+  const lg = {scrollTop: 0, clientHeight: 100, scrollHeight: 100, children: ["existing"], replaceChildren() { this.children = ["replaced"]; }};
+  const nodes = {bar1: bar, lg, onlye: {checked: false}, spdMetric: {title: ""}};
+  const getNode = id => nodes[id] || (nodes[id] = {textContent: "", style: {}, classList: {contains: () => false, toggle() {}}});
+  const context = vm.createContext({
+    document: {
+      hidden: false,
+      getElementById: getNode,
+      addEventListener() {},
+      createDocumentFragment() { return {children: [], append(el) { this.children.push(el); }}; },
+      createElement() { return {className: "", textContent: ""}; },
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8"), context);
+
+  vm.runInContext(`
+    S.scanLog = ["[10:00:00] [扫描] ✔ 扫描完成：总耗时 120ms"];
+    S.jobLog = ["[09:00:00] 上传结束"];
+  `, context);
+  assert.equal(JSON.parse(vm.runInContext(
+    `JSON.stringify(pickActiveLog({running: false, t0: 200}, {done: true, t0: 100, id: "100"}))`,
+    context,
+  ))[0], "[10:00:00] [扫描] ✔ 扫描完成：总耗时 120ms");
+  assert.equal(JSON.parse(vm.runInContext(
+    `JSON.stringify(pickActiveLog({running: true, t0: 50}, {done: true, t0: 300, id: "300"}))`,
+    context,
+  ))[0], "[10:00:00] [扫描] ✔ 扫描完成：总耗时 120ms");
+  assert.equal(JSON.parse(vm.runInContext(
+    `JSON.stringify(pickActiveLog({running: true, t0: 200}, {done: false, t0: 100, id: "100"}))`,
+    context,
+  ))[0], "[09:00:00] 上传结束");
+  assert.equal(JSON.parse(vm.runInContext(
+    `JSON.stringify(pickActiveLog({running: false, t0: 50}, {done: true, t0: 300, id: "300"}))`,
+    context,
+  ))[0], "[09:00:00] 上传结束");
+
+  context.showJob({
+    action: "upload",
+    done: true,
+    prog: {pct: 100, done_n: 1, ds_n: 1, running: 0, ok: 1, fail: 0, sent: 10, total: 10, elapsed: 1, files: 1, total_files: 1, fdone: 1, ftotal: 1, hashed: 10, speed: 10, avg: 10, name: "ds1"},
+  });
+  assert.deepEqual(lg.children, ["existing"]);
+});

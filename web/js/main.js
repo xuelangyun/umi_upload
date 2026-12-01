@@ -43,7 +43,7 @@ $('flt').addEventListener('keydown', e => {
 $('tb').addEventListener('change', onTableChange);
 $('mbody').addEventListener('change', e => { if (e.target.id === 'mvall') $('mbody').querySelectorAll('input[data-mv]:not(:disabled)').forEach(c => c.checked = e.target.checked); });
 $('tb').addEventListener('click', onTableClick);
-$('onlye').addEventListener('change', () => S.lastLogOnly = null);
+$('onlye').addEventListener('change', () => { S.lastLogOnly = null; if (S.lastLogSource) renderLog(S.lastLogSource); });
 document.querySelectorAll('[data-input=prt]').forEach(e => e.addEventListener('input', prt));
 
 /* ---- 主流程 ---- */
@@ -199,6 +199,19 @@ async function poll() {
   }
 }
 
+/** 同步或增量合并扫描过程与耗时分析日志 */
+function syncScanLog(scan, resetAll) {
+  if (!scan || !Array.isArray(scan.log)) return;
+  const lines = scan.log;
+  const scanID = Number(scan.id || 0);
+  if (resetAll || scan.log_reset || S.scanID !== scanID) {
+    S.scanLog = lines.slice(-250);
+  } else if (lines.length) {
+    S.scanLog = (S.scanLog || []).concat(lines).slice(-250);
+  }
+  S.scanID = scanID;
+}
+
 function applyFullState(s, was) {
   if (S.stopped || !s || !s.scan) return;
   S.loaded = true; S.lastFull = Date.now();
@@ -217,9 +230,12 @@ function applyFullState(s, was) {
   if (!$('fs').options.length) setStatusOptions();
   if (S.view === 1) fillOptions();
   if (!S.roots.length) $('pl').textContent = '先点「＋ 添加目录」（可一次勾选多个盘符），再点「扫描」';
+  syncScanLog(s.scan, true);
   if (s.job) {
     S.jobID = s.job.id; S.jobLog = (s.job.log || []).slice(-250);
-    showJob({...s.job, log: S.jobLog});
+    showJob({...s.job, log: pickActiveLog(s.scan, s.job)});
+  } else if ((S.scanLog || []).length || S.lastLogSource) {
+    renderLog(pickActiveLog(s.scan, null));
   }
   (S.view === 2 && was && !S.busy) ? loadRecords() : draw();
 }
@@ -238,12 +254,15 @@ function applyLiveState(s) {
   if (s.dataset_version !== undefined) refreshDatasetSnapshot(s.dataset_version).catch(() => {});
   S.busy = busyNow; S.scanning = !!s.scan.running; S.prevScan = s.scan.running;
   setScanUi(s.scan, (S.roots || []).length);
+  syncScanLog(s.scan, false);
   if (s.job) {
     const lines = Array.isArray(s.job.log) ? s.job.log : [];
     if (s.job.log_reset || S.jobID !== s.job.id) S.jobLog = lines.slice(-250);
     else if (lines.length) S.jobLog = (S.jobLog || []).concat(lines).slice(-250);
     S.jobID = s.job.id;
-    showJob({...s.job, log: S.jobLog || []});
+    showJob({...s.job, log: pickActiveLog(s.scan, s.job)});
+  } else if ((S.scanLog || []).length || S.lastLogSource) {
+    renderLog(pickActiveLog(s.scan, null));
   }
 }
 
