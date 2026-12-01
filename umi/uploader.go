@@ -372,6 +372,14 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 		return uploadBySliceVerified(ctx, oss, ds, sortedInv, groups, jobsN, keyPrefix, ckptSubDir, skipRemote)
 	}
 
+	// 托管格式启动后台预哈希，与文件上传并行执行，避免每文件先哈希阻塞发包
+	needHash := IsManagedType(ds.Type)
+	var hasher *AheadHasher
+	if needHash {
+		hasher = StartAheadHasher(ctx, sortedInv)
+		defer hasher.Stop()
+	}
+
 	res := make([]*ManifestFile, len(sortedInv))
 	var errMu sync.Mutex
 	var firstErr error
@@ -411,16 +419,6 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 		ctx.Prog.File = it.Rel
 		PL.Unlock()
 
-		sha, herr := HashFile(it.Path, ctx)
-		if herr != nil {
-			errMu.Lock()
-			if firstErr == nil {
-				firstErr = herr
-			}
-			errMu.Unlock()
-			return
-		}
-
 		if sz, ok := skipRemote[it.Rel]; ok && sz == it.Size {
 			AddProgressSent(ctx, it.Size)
 		} else {
@@ -449,7 +447,7 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 			return
 		}
 
-		mf := &ManifestFile{Path: it.Rel, Size: it.Size, SHA256: sha}
+		mf := &ManifestFile{Path: it.Rel, Size: it.Size}
 		PL.Lock()
 		ctx.Prog.Files++
 		res[idx] = mf
@@ -543,19 +541,34 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 	if firstErr != nil {
 		return nil, firstErr
 	}
+	var hashes map[string]string
+	if needHash {
+		var herr error
+		hashes, herr = hasher.Result()
+		if herr != nil {
+			return nil, herr
+		}
+	}
 	out := make([]ManifestFile, len(sortedInv))
 	for i, mf := range res {
 		if mf == nil {
 			return nil, NewUploadError("上传未完成")
 		}
 		out[i] = *mf
+		if needHash {
+			out[i].SHA256 = hashes[sortedInv[i].Rel]
+		}
 	}
 	return out, nil
 }
 
 func uploadBySliceVerified(ctx *JobContext, oss OSSClient, ds *DatasetMeta, sortedInv []InvItem, groups []folderGroup, jobsN int, keyPrefix, ckptSubDir string, skipRemote map[string]int64) ([]ManifestFile, error) {
-	hasher := StartAheadHasher(ctx, sortedInv)
-	defer hasher.Stop()
+	needHash := IsManagedType(ds.Type)
+	var hasher *AheadHasher
+	if needHash {
+		hasher = StartAheadHasher(ctx, sortedInv)
+		defer hasher.Stop()
+	}
 
 	limiter := uploadLimiterFor(ctx, jobsN)
 	for gi, g := range groups {
@@ -674,13 +687,21 @@ func uploadBySliceVerified(ctx *JobContext, oss OSSClient, ds *DatasetMeta, sort
 			return nil, NewUploadError("文件在上传过程中变化: %s", it.Path)
 		}
 	}
-	hashes, err := hasher.Result()
-	if err != nil {
-		return nil, err
+	var hashes map[string]string
+	if needHash {
+		var err error
+		hashes, err = hasher.Result()
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := make([]ManifestFile, len(sortedInv))
 	for i, it := range sortedInv {
-		out[i] = ManifestFile{Path: it.Rel, Size: it.Size, SHA256: hashes[it.Rel]}
+		sha := ""
+		if needHash {
+			sha = hashes[it.Rel]
+		}
+		out[i] = ManifestFile{Path: it.Rel, Size: it.Size, SHA256: sha}
 	}
 	return out, nil
 }

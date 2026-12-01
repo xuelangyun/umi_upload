@@ -33,8 +33,8 @@
   </div>
   <span class="grow"></span>
   <div class="ctls">
-    <div class="ctl" title="基于阿里云 OSS Go SDK 上传：逐文件夹（上个文件夹传完再传下一个）；逐分片（每个文件夹传完即核对远端列表，后台提前算哈希）；流水线（整会话连续上传，无文件夹间空档，带宽利用最高）"><label>顺序</label>
-      <div class="seg" role="group" aria-label="上传顺序"><button data-act="cfg" data-k="order" data-v="folder">逐文件夹</button><button data-act="cfg" data-k="order" data-v="slice">逐分片</button><button data-act="cfg" data-k="order" data-v="pipeline">流水线</button></div></div>
+    <div class="ctl" title="基于阿里云 OSS Go SDK 流水线上传：整会话连续上传、自适应分片与并发调优，无文件夹间空档，带宽利用最高"><label>顺序</label>
+      <div class="seg" role="group" aria-label="上传顺序"><button class="on" data-act="cfg" data-k="order" data-v="pipeline">流水线</button></div></div>
     <span class="vsep"></span>
     <a class="btn icon" href="/api/export" download interestfor="tip-export"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>导出</a>
     <button class="btn icon" data-act="openConfig" interestfor="tip-config"><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>配置</button>
@@ -71,17 +71,6 @@
     <div class="bar"><i id="bar1"></i></div>
     <div class="status-line" id="pl">空闲：勾选数据后点击「上传选中」</div>
   </div>
-
-  <section class="bandwidth-card" id="bandwidthCard" aria-live="polite">
-    <div class="bandwidth-title"><span class="bandwidth-dot"></span><b>上传带宽</b><span id="bwState" class="bw-state">等待任务</span></div>
-    <div class="bandwidth-metrics">
-      <span><small>当前</small><b id="bwSpeed">—</b></span>
-      <span><small>目标</small><b id="bwTarget">—</b></span>
-      <span><small>文件并发</small><b id="bwFiles">—</b></span>
-      <span><small>单文件分片</small><b id="bwParts">—</b></span>
-    </div>
-    <div class="bandwidth-reason" id="bwChange">等待上传任务</div>
-  </section>
 </section>
 
 <div class="toolbar">
@@ -146,7 +135,7 @@
   <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mp">关闭</button></div></div></dialog>
 
 <dialog class="modal" id="mc" aria-labelledby="mcTitle" closedby="any"><div class="dlg config-dlg">
-  <div class="config-head"><div><h3 id="mcTitle">存储与并发配置</h3><div class="muted">修改后立即生效；运行中的上传不会被中断。</div></div></div>
+  <div class="config-head"><div><h3 id="mcTitle">存储与重试配置</h3><div class="muted">修改后立即生效；并发与分片策略由后端自适应调节，运行中的上传不会被中断。</div></div></div>
   <section class="cfg-profile">
     <h4 class="sec">配置方案</h4>
     <div class="cfg-profile-row"><select id="c_profile_select" aria-label="配置方案"></select><button class="btn" data-act="switchConfigProfile">切换</button><button class="btn" data-act="deleteConfigProfile">删除</button></div>
@@ -162,31 +151,11 @@
       <label for="c_bucket_umi">UMI_v3 桶</label><input id="c_bucket_umi" spellcheck="false" autocomplete="off">
       <div class="muted cfg-hint">按数据目录格式自动选择对应桶。</div>
     </section>
-    <section class="cfg-section">
-      <h4 class="sec">上传并发</h4>
-      <div class="cfg-three">
-        <div><label for="c_ds_jobs">数据集并发</label><input id="c_ds_jobs" type="number" min="1"></div>
-        <div><label for="c_jobs">文件并发</label><input id="c_jobs" type="number" min="1"></div>
-        <div><label for="c_parallel">分片并发</label><input id="c_parallel" type="number" min="1"></div>
-      </div>
-      <label for="c_wan">网络出口数（WAN）</label><div class="cfg-inline"><input id="c_wan" type="number" min="1" max="16"><button class="btn" data-act="applyNet">套用建议</button></div>
-      <div class="muted cfg-hint" id="c_net"></div>
-    </section>
-    <section class="cfg-section cfg-bandwidth">
-      <h4 class="sec">动态带宽调优</h4>
-      <label for="c_target_mbps">目标总上传带宽（Mbps，0 = 自动探索最大吞吐）</label><input id="c_target_mbps" type="number" min="0" max="100000" step="10">
-      <div class="cfg-two">
-        <div><label for="c_auto_tune">自动调优</label><select id="c_auto_tune"><option value="true">开启</option><option value="false">关闭（手动并发）</option></select></div>
-        <div><label for="c_max_jobs">最大文件并发</label><input id="c_max_jobs" type="number" min="1" max="512"></div>
-      </div>
-      <label for="c_max_parallel">最大分片并发</label><input id="c_max_parallel" type="number" min="1" max="64">
-      <div class="muted cfg-hint">自动调优仅在带宽低于目标且并发饱和时逐步增加；文件并发即时调整，分片并发对后续对象生效。</div>
-      <div class="muted cfg-hint" id="c_bandwidth_status"></div>
-    </section>
     <section class="cfg-section cfg-retry">
-      <h4 class="sec">断网重试</h4>
+      <h4 class="sec">断网重试与传输策略</h4>
       <label for="c_net_wait">断网自动等待（分钟，0 = 不等待）</label><input id="c_net_wait" type="number" min="0">
       <div class="muted cfg-hint">网络恢复后继续当前文件/操作；已完成文件会跳过。</div>
+      <div class="muted cfg-hint">并发数、分片大小与传输连接池已内置自适应调优（默认双数据集流水线全速上传），无需手动配置。</div>
     </section>
   </div>
   <div class="muted" id="cmsg"></div>
@@ -197,7 +166,7 @@
 
 <!-- 提示浮层：使用 Popover API 与 CSS 锚点定位 -->
 <div id="tip-export" class="tip" popover="hint" role="tooltip">导出上传记录（官方客户端 upload-history 格式）</div>
-<div id="tip-config" class="tip" popover="hint" role="tooltip">OSS / 并发配置</div>
+<div id="tip-config" class="tip" popover="hint" role="tooltip">OSS 存储与断网重试配置</div>
 <div id="tip-shutdown" class="tip" popover="hint" role="tooltip">退出服务（等同于关闭 cmd 窗口）</div>
 <div id="tip-mv" class="tip" popover="hint" role="tooltip">ISuit-V3：自动列出 umi_normal 下需要整理的目录（标定 → umi_calibration、任务名含 UMI → MK_UMI、以 _MK 结尾的设备目录 → MK_MK），确认后同盘改名移动</div>
 <div id="tip-umv" class="tip" popover="hint" role="tooltip">UMI_v3：先点会话名看视频（画面里有二维码 = 标定），勾选后移到 umi_calibration</div>

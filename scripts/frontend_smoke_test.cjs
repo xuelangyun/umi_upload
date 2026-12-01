@@ -92,16 +92,15 @@ test("dashboard and configuration controls have programmatic accessible names", 
     ["c_sk", "Access Key Secret"],
     ["c_bucket", "ISuit-V3 桶"],
     ["c_bucket_umi", "UMI_v3 桶"],
-    ["c_ds_jobs", "数据集并发"],
-    ["c_jobs", "文件并发"],
-    ["c_parallel", "分片并发"],
-    ["c_wan", "网络出口数（WAN）"],
-    ["c_target_mbps", "目标总上传带宽（Mbps，0 = 自动探索最大吞吐）"],
-    ["c_auto_tune", "自动调优"],
-    ["c_max_jobs", "最大文件并发"],
-    ["c_max_parallel", "最大分片并发"],
     ["c_net_wait", "断网自动等待（分钟，0 = 不等待）"],
   ];
+
+  for (const id of ["c_ds_jobs", "c_jobs", "c_parallel", "c_wan", "c_target_mbps", "c_auto_tune", "c_max_jobs", "c_max_parallel", "bandwidthCard"]) {
+    assert.ok(!html.includes(`id="${id}"`), `Removed control still present: ${id}`);
+  }
+  assert.ok(html.includes('data-k="order" data-v="pipeline"'));
+  assert.ok(!html.includes('data-v="folder"'));
+  assert.ok(!html.includes('data-v="slice"'));
 
   for (const [id, label] of labeledControls) {
     assert.match(html, new RegExp(`<label\\s+for="${id}">${label}<\\/label>`));

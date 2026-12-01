@@ -245,23 +245,10 @@ async function removeRoot(p) {
 }
 
 /* ---- OSS 配置 ---- */
-const CFG_FIELDS = ['storage_type', 'endpoint', 'bucket', 'bucket_umi', 'ak', 'sk', 'ds_jobs', 'jobs', 'parallel', 'wan', 'net_wait', 'target_mbps', 'auto_tune', 'max_jobs', 'max_parallel'];
-/* 多出口并发：按出口数给建议，并估算当前设置能有多少条并发连接（公式在后端 umi/nettune.py，页面不重复定义） */
-async function refreshNet() {
-  const q = new URLSearchParams({wan: $('c_wan').value || 1, ds_jobs: $('c_ds_jobs').value || 2, parallel: $('c_parallel').value || 4});
-  const j = await api('/api/net/plan?' + q); if (!j.recommend) return;
-  S.netRec = j.recommend; const c = j.current, r = j.recommend;
-  $('c_net').innerHTML = `当前设置约 <b>${c.conns}</b> 条并发连接，平均每个出口 <b>${c.per_wan}</b> 条 ` + (c.enough ? tag('够用', 'ok') : tag('偏少', 'wn', '每个出口建议 ≥ 24 条并发连接，负载均衡才容易把各出口跑满'))
-    + `<br><span class="muted">${j.wan} 个出口的建议：数据集并发 ${r.ds_jobs} · 同时文件数 ${r.jobs} · 分片并发 ${r.parallel}（约 ${r.conns} 条连接）。估算 = 数据集并发 × 每进程约 3 个大文件 × 分片并发</span>`;
-}
-function applyNet() {
-  const r = S.netRec; if (!r) return;
-  $('c_ds_jobs').value = r.ds_jobs; $('c_jobs').value = r.jobs; $('c_parallel').value = r.parallel; refreshNet();
-  $('cmsg').textContent = '已填入建议值，点「保存」生效'; $('cmsg').style.color = '';
-}
-['c_wan', 'c_ds_jobs', 'c_parallel'].forEach(id => $(id).addEventListener('input', () => { clearTimeout(S.netT); S.netT = setTimeout(refreshNet, 300); }));
+const CFG_FIELDS = ['storage_type', 'endpoint', 'bucket', 'bucket_umi', 'ak', 'sk', 'net_wait'];
 let configLoadController = null;
 
+/** 重新加载存储连接、重连配置及配置方案列表 */
 async function reloadConfigForm() {
   configLoadController?.abort();
   const controller = new AbortController();
@@ -284,16 +271,6 @@ async function reloadConfigForm() {
     $('c_profile_select').value = profiles.active_profile_id || '';
     $('cmsg').textContent = '';
     $('cmsg').style.color = '';
-
-    try {
-      const bandwidth = await requestJSON('/api/bandwidth', {signal: controller.signal});
-      if (configLoadController !== controller) return null;
-      $('c_bandwidth_status').textContent = bandwidth.state === 'idle' ? '调优状态：空闲（上传任务开始后运行）'
-        : `调优状态：${bandwidth.state} · 当前 ${Number(bandwidth.current_mbps || 0).toFixed(1)} Mbps / 目标 ${bandwidth.target_mbps} Mbps · 文件并发 ${bandwidth.active_files}/${bandwidth.file_limit} · 分片并发 ${bandwidth.parallel} · ${bandwidth.reason || ''}`;
-    } catch (error) {
-      if (error.name === 'AbortError') return null;
-      $('c_bandwidth_status').textContent = '调优状态暂不可用';
-    }
     return config;
   } catch (error) {
     if (error.name !== 'AbortError' && configLoadController === controller) toast(error.message || '读取配置失败');
@@ -309,7 +286,7 @@ function closeConfigRequests() {
 async function openConfig() {
   const config = await reloadConfigForm();
   if (!config) return;
-  openModal('mc'); refreshNet();
+  openModal('mc');
 }
 function configFormValues() {
   const b = {}; for (const k of CFG_FIELDS) b[k] = $('c_' + k).value;
@@ -328,7 +305,7 @@ async function switchConfigProfile() {
   if (!id) return toast('没有可切换的配置');
   const r = await api('/api/config/profiles', {action: 'activate', id});
   if (!r.ok) return;
-  await reloadConfigForm(); refreshNet(); poll();
+  await reloadConfigForm(); poll();
   toast('已切换配置');
 }
 async function saveConfigAsProfile() {
@@ -337,7 +314,7 @@ async function saveConfigAsProfile() {
   const r = await api('/api/config/profiles', {action: 'create', name, config: configFormValues()});
   if (!r.ok) return;
   $('c_profile_name').value = '';
-  await reloadConfigForm(); refreshNet(); poll();
+  await reloadConfigForm(); poll();
   toast('已另存为并切换到新配置');
 }
 async function deleteConfigProfile() {
@@ -346,7 +323,7 @@ async function deleteConfigProfile() {
   if (!id || !confirm(`确定删除配置“${name}”吗？不会删除 OSS 云端数据。`)) return;
   const r = await api('/api/config/profiles', {action: 'delete', id});
   if (!r.ok) return;
-  await reloadConfigForm(); refreshNet(); poll();
+  await reloadConfigForm(); poll();
   toast('配置已删除');
 }
 

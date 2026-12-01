@@ -162,6 +162,7 @@ func JobLog(j *Job, tag string, text string) {
 		j.Log = append([]string(nil), j.Log[len(j.Log)-sseLogHistoryLimit:]...)
 	}
 	PL.Unlock()
+	NotifySSE()
 }
 
 func CtxLog(ctx *JobContext, text string) {

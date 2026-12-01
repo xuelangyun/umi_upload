@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSSELogDelta(t *testing.T) {
@@ -223,5 +224,66 @@ func TestSSEStateIncludesDatasetVersion(t *testing.T) {
 	}
 	if got := payload["dataset_version"]; got != float64(42) {
 		t.Fatalf("dataset_version = %#v, want 42", got)
+	}
+}
+
+func TestSelectCurrentJobLockedPrefersActiveAndLatest(t *testing.T) {
+	PL.Lock()
+	oldJobs := Jobs
+	Jobs = map[string]*Job{
+		"done-new":   {ID: "done-new", Done: true, T0: 200, RunID: 2},
+		"active-old": {ID: "active-old", Done: false, T0: 50, RunID: 1},
+		"active-new": {ID: "active-new", Done: false, T0: 150, RunID: 3},
+	}
+	gotActive := selectCurrentJobLocked()
+	Jobs = map[string]*Job{
+		"done-1": {ID: "done-1", Done: true, T0: 10, RunID: 1},
+		"done-2": {ID: "done-2", Done: true, T0: 99, RunID: 2},
+	}
+	gotDone := selectCurrentJobLocked()
+	Jobs = oldJobs
+	PL.Unlock()
+
+	if gotActive == nil || gotActive.ID != "active-new" {
+		t.Fatalf("got active job = %#v, want active-new", gotActive)
+	}
+	if gotDone == nil || gotDone.ID != "done-2" {
+		t.Fatalf("got done job = %#v, want done-2", gotDone)
+	}
+}
+
+func TestSSEHubNotifyPushesImmediately(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	PL.Lock()
+	oldJobs := Jobs
+	Jobs = map[string]*Job{}
+	PL.Unlock()
+	defer func() {
+		PL.Lock()
+		Jobs = oldJobs
+		PL.Unlock()
+	}()
+
+	h := newSSEHub()
+	sub := &sseSubscriber{events: make(chan []byte, 4)}
+	h.mu.Lock()
+	h.clients[sub] = struct{}{}
+	h.mu.Unlock()
+	go h.run(ctx)
+
+	PL.Lock()
+	Jobs["j-now"] = &Job{ID: "j-now", Action: "upload", T0: 100, M: NewMeter()}
+	PL.Unlock()
+	h.notifyChange()
+
+	select {
+	case frame := <-sub.events:
+		if !strings.Contains(string(frame), "j-now") {
+			t.Fatalf("unexpected notified SSE payload: %q", frame)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected notifyChange() to push frame before periodic ticker interval")
 	}
 }

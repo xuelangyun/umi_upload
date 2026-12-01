@@ -235,7 +235,7 @@ func TagOf(name string) string {
 	return name
 }
 
-// EffectiveOrder returns the Go SDK upload order: "folder" | "slice" | "pipeline".
+// EffectiveOrder 返回 Go SDK 上传顺序（"pipeline" | "folder" | "slice"），未指定时默认使用流水线模式。
 func EffectiveOrder(cfg map[string]string) string {
 	if cfg == nil {
 		cfg = ActiveCfg()
@@ -247,12 +247,12 @@ func EffectiveOrder(cfg map[string]string) string {
 		return "slice"
 	}
 	switch cfg["order"] {
-	case "pipeline":
-		return "pipeline"
+	case "folder":
+		return "folder"
 	case "slice":
 		return "slice"
 	default:
-		return "folder"
+		return "pipeline"
 	}
 }
 

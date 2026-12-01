@@ -135,6 +135,34 @@ func parseEndpointInfo(rawEndpoint string) (normalizedEndpoint, region string, i
 	return ep, "us-east-1", false, true
 }
 
+var (
+	sharedUploadTransportOnce sync.Once
+	sharedUploadTransportInst *http.Transport
+)
+
+// sharedAliyunUploadTransport 返回所有阿里云 OSS 客户端共用的 HTTP 长连接传输池。
+// 禁用 ForceAttemptHTTP2 以利用多路 HTTP/1.1 Keep-Alive 避免单 TCP 队头阻塞，并放宽响应超时以适应大分片。
+func sharedAliyunUploadTransport() *http.Transport {
+	sharedUploadTransportOnce.Do(func() {
+		sharedUploadTransportInst = &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   8 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:     false,
+			MaxIdleConns:          256,
+			MaxIdleConnsPerHost:   128,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+			ResponseHeaderTimeout: 180 * time.Second,
+			DisableCompression:    true,
+		}
+	})
+	return sharedUploadTransportInst
+}
+
 // AliyunOSSClient implements OSSClient on top of github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss.
 type AliyunOSSClient struct {
 	params     OSSParams
@@ -155,7 +183,7 @@ func NewAliyunOSSClient(p OSSParams) (*AliyunOSSClient, error) {
 	ep, region, isAliyun, pathStyle := parseEndpointInfo(p.Endpoint)
 	cred := credentials.NewStaticCredentialsProvider(p.AK, p.SK)
 
-	buildCfg := func(maxAttempts int, readWriteTimeout time.Duration) *oss.Config {
+	buildCfg := func(maxAttempts int, readWriteTimeout time.Duration, httpClient *http.Client) *oss.Config {
 		cfg := oss.LoadDefaultConfig().
 			WithCredentialsProvider(cred).
 			WithEndpoint(ep).
@@ -164,6 +192,9 @@ func NewAliyunOSSClient(p OSSParams) (*AliyunOSSClient, error) {
 			WithRetryMaxAttempts(maxAttempts).
 			WithConnectTimeout(8 * time.Second).
 			WithReadWriteTimeout(readWriteTimeout)
+		if httpClient != nil {
+			cfg = cfg.WithHttpClient(httpClient)
+		}
 		if !isAliyun {
 			// Retained for direct mock-client tests. Production endpoint selection
 			// routes custom endpoints through NewS3CompatibleClient instead.
@@ -172,8 +203,10 @@ func NewAliyunOSSClient(p OSSParams) (*AliyunOSSClient, error) {
 		return cfg
 	}
 
-	mainCli := oss.NewClient(buildCfg(2, 60*time.Second))
-	probeCli := oss.NewClient(buildCfg(1, 8*time.Second))
+	// 主客户端复用共享 Keep-Alive 连接池，单片重试 3 次（共 4 次尝试）并采用 180s 读写超时
+	mainHttpClient := &http.Client{Transport: sharedAliyunUploadTransport()}
+	mainCli := oss.NewClient(buildCfg(4, 180*time.Second, mainHttpClient))
+	probeCli := oss.NewClient(buildCfg(1, 8*time.Second, nil))
 
 	return &AliyunOSSClient{
 		params:   p,
@@ -463,6 +496,97 @@ type ossUploadCheckpoint struct {
 	Data  ossUploadCheckpointData
 }
 
+const (
+	adaptiveMinPartSize      int64 = 4 * 1024 * 1024
+	adaptiveMaxIdealPartSize int64 = 64 * 1024 * 1024
+	adaptiveHardMaxPartSize  int64 = 5 * 1024 * 1024 * 1024
+	adaptiveMaxPartNumInner  int64 = 1000
+	adaptiveMinIdealPartNum  int64 = 20
+	adaptiveMaxIdealPartNum  int64 = 500
+	adaptiveAlignBytes       int64 = 1024 * 1024
+)
+
+// CalcAdaptivePartSize 参照 oss-browser2 算法按文件大小动态计算分片大小，兼顾连接吞吐与分片数量。
+func CalcAdaptivePartSize(fileSize int64) int64 {
+	if fileSize <= MultipartThreshold {
+		return PartSize
+	}
+	ceilDiv := func(a, b int64) int64 {
+		return (a + b - 1) / b
+	}
+	partSize := ceilDiv(fileSize, adaptiveMaxPartNumInner)
+	if partSize < adaptiveMinPartSize {
+		partSize = adaptiveMinPartSize
+	}
+	if partSize > adaptiveHardMaxPartSize {
+		partSize = adaptiveHardMaxPartSize
+	}
+	partCount := ceilDiv(fileSize, partSize)
+	for partCount > adaptiveMaxIdealPartNum && partSize < adaptiveMaxIdealPartSize {
+		partCount = max(1, partCount/5)
+		partSize = ceilDiv(fileSize, partCount)
+	}
+	for partSize < adaptiveMinPartSize && partCount > adaptiveMinIdealPartNum {
+		partSize *= 5
+		partCount = ceilDiv(fileSize, partSize)
+	}
+	partSize = ceilDiv(partSize, adaptiveAlignBytes) * adaptiveAlignBytes
+	if partSize > adaptiveMaxIdealPartSize {
+		partSize = adaptiveMaxIdealPartSize
+	}
+	if partSize > fileSize {
+		partSize = fileSize
+	}
+	// 超大文件若触发 OSS 单对象 10000 分片硬上限，则按步长放大分片尺寸
+	for ceilDiv(fileSize, partSize) >= int64(oss.MaxUploadParts) && partSize < adaptiveHardMaxPartSize {
+		partSize += adaptiveMinPartSize
+	}
+	if partSize > adaptiveHardMaxPartSize {
+		partSize = adaptiveHardMaxPartSize
+	}
+	return partSize
+}
+
+// CalcAdaptiveParallel 参照 oss-browser2 的阶梯并发策略，按分片总数计算单文件分片并发度。
+func CalcAdaptiveParallel(fileSize, partSize int64, baseParallel, maxParallel int) int {
+	if fileSize <= MultipartThreshold || partSize <= 0 {
+		return 1
+	}
+	partCount := int((fileSize + partSize - 1) / partSize)
+	if partCount <= 1 {
+		return 1
+	}
+	var stepped int
+	switch {
+	case partCount < 2:
+		stepped = 1
+	case partCount < 4:
+		stepped = 2
+	case partCount <= 20:
+		stepped = 4
+	case partCount <= 300:
+		stepped = 8
+	case partCount <= 500:
+		stepped = 10
+	default:
+		stepped = 12
+	}
+	parallel := stepped
+	if baseParallel > parallel {
+		parallel = baseParallel
+	}
+	if maxParallel > 0 && parallel > maxParallel {
+		parallel = maxParallel
+	}
+	if parallel > partCount {
+		parallel = partCount
+	}
+	if parallel < 1 {
+		parallel = 1
+	}
+	return parallel
+}
+
 func isOSSResumeProgress(resumeBytes, inc, transferred int64) bool {
 	return resumeBytes > 0 && inc == resumeBytes && transferred == resumeBytes
 }
@@ -500,10 +624,7 @@ func (c *AliyunOSSClient) checkpointResumeBytes(localPath, key, ckptDir string) 
 		return 0
 	}
 
-	partSize := PartSize
-	for info.Size()/partSize >= int64(oss.MaxUploadParts) {
-		partSize += PartSize
-	}
+	partSize := CalcAdaptivePartSize(info.Size())
 	objectName := "oss://" + c.params.Bucket + "/" + key
 	for _, entry := range entries {
 		name := entry.Name()
@@ -564,7 +685,10 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		return NewUploadError("本地文件大小无效: %s", localPath)
 	}
 
-	parallel := CurrentUploadParallel(c.params.Parallel)
+	partSize := CalcAdaptivePartSize(size)
+	baseParallel := CurrentUploadParallel(c.params.Parallel)
+	maxParallel := max(baseParallel, configInt(ActiveCfg(), "max_parallel", 12))
+	parallel := CalcAdaptiveParallel(size, partSize, baseParallel, maxParallel)
 	useCheckpoint := size >= MultipartThreshold && ckptDir != ""
 	if useCheckpoint {
 		if err := os.MkdirAll(ckptDir, 0o700); err != nil {
@@ -593,7 +717,7 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		resumePending := resumeBytes > 0
 
 		uploader := oss.NewUploader(c.client, func(uo *oss.UploaderOptions) {
-			uo.PartSize = PartSize
+			uo.PartSize = partSize
 			uo.ParallelNum = parallel
 			uo.LeavePartsOnError = true
 			if useCheckpoint {

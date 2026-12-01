@@ -183,8 +183,9 @@ function setPanelText(id, value) {
 function setBandwidthText(id, value) {
   setPanelText(id, value);
 }
+/** 更新顶部带宽卡片显示（界面已移除该卡片时直接跳过） */
 function renderBandwidth(b) {
-  if (!b) return;
+  if (!b || !$('bandwidthCard')) return;
   const state = b.state || 'idle';
   const active = state !== 'idle';
   const enabled = b.enabled === true;

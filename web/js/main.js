@@ -2,7 +2,7 @@
    新增一个按钮：HTML 里写 data-act="名字"，在下面 ACT 表里加对应函数。 */
 const ACT = {
   cfg: el => setCfg({[el.dataset.k]: el.dataset.v}),
-  openConfig, saveConfig: el => saveConfig(!!el.dataset.test), switchConfigProfile, saveConfigAsProfile, deleteConfigProfile, openBrowse, addRoots, openProblems, openGroups, shutdown, applyNet, setFmt, openFolder, openMove, doMove, openVideo, stepVideo, closeVideo, videoMove, videoFolder,
+  openConfig, saveConfig: el => saveConfig(!!el.dataset.test), switchConfigProfile, saveConfigAsProfile, deleteConfigProfile, openBrowse, addRoots, openProblems, openGroups, shutdown, setFmt, openFolder, openMove, doMove, openVideo, stepVideo, closeVideo, videoMove, videoFolder,
   closeModal: el => closeModal(el.dataset.m),
   enter: el => browse(el.dataset.p),
   rmRoot: el => removeRoot(el.dataset.r),
@@ -70,10 +70,10 @@ async function run(action) {
     const sel = S.D.filter(r => S.sel.has(r.id)), total = sel.reduce((x, r) => x + r.size, 0), W = sel.filter(hasWarn);
     const warn = W.length ? `\n\n⚠ 其中 ${W.length} 个有提示（${W.filter(r => r.date_warn).length} 个 session 日期 ≠ 目录日期）：\n` + W.slice(0, 3).map(r => r.name + '：' + [r.date_warn, r.room_bad, r.room_diff, r.dev_diff].filter(Boolean).join('；')).join('\n') + (W.length > 3 ? '\n…' : '') + '\n上传路径里的日期取自 session 目录名。' : '';
     const ordMap = {folder: 'Go SDK·逐文件夹', slice: 'Go SDK·逐分片', pipeline: 'Go SDK·流水线'};
-    const mode = ordMap[document.querySelector('[data-k=order].on')?.dataset.v] || 'Go SDK·逐文件夹';
+    const mode = ordMap[document.querySelector('[data-k=order].on')?.dataset.v] || 'Go SDK·流水线';
     const by = {}; sel.forEach(r => by[r.fmt] = (by[r.fmt] || 0) + 1);        // 两种格式各传各的桶
     const dest = Object.keys(by).map(f => `${S.formats[f] || f} ${by[f]} 个 → 桶 ${S.buckets[f]}`).join('；');
-    if (!confirm(`上传 ${sel.length} 个数据集，约 ${sz(total)}？\n${dest}\n方式：${mode}，数据集并发参数以配置页为准` + warn)) return;
+    if (!confirm(`上传 ${sel.length} 个数据集，约 ${sz(total)}？\n${dest}\n方式：${mode}，并发与分片由后端自适应调节` + warn)) return;
   }
   const r = await api('/api/run', {action, ids: [...S.sel], force: $('force').checked});
   if (r.ok) toast('任务已开始');
@@ -221,7 +221,6 @@ function applyFullState(s, was) {
     S.jobID = s.job.id; S.jobLog = (s.job.log || []).slice(-250);
     showJob({...s.job, log: S.jobLog});
   }
-  if (s.bandwidth) renderBandwidth(s.bandwidth);
   (S.view === 2 && was && !S.busy) ? loadRecords() : draw();
 }
 
@@ -246,7 +245,6 @@ function applyLiveState(s) {
     S.jobID = s.job.id;
     showJob({...s.job, log: S.jobLog || []});
   }
-  if (s.bandwidth) renderBandwidth(s.bandwidth);
 }
 
 async function pollFallback() {
