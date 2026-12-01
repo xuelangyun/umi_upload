@@ -138,80 +138,106 @@ test("dashboard and configuration controls have programmatic accessible names", 
 });
 
 
-test("modal dialogs expose names and manage keyboard focus", () => {
+test("native modal dialogs expose names, handle closedby/cancel, and wire popover tooltips", async () => {
   const html = fs.readFileSync(path.resolve(__dirname, "..", "web/index.html"), "utf8");
   const dialogs = fs.readFileSync(path.resolve(__dirname, "..", "web/js/dialogs.js"), "utf8");
-  const modalNames = [
+  const dismissibleModals = [
     ["mb", "mbTitle"],
     ["mg", "mgTitle"],
     ["mm", "mmTitle"],
     ["vm", "vtitle"],
     ["mp", "mpTitle"],
     ["mc", "mcTitle"],
-    ["bye", "byeTitle"],
   ];
 
-  for (const [modalId, titleId] of modalNames) {
-    assert.match(html, new RegExp('<div class="modal[^"]*" id="' + modalId + '" role="dialog" aria-modal="true" aria-labelledby="' + titleId + '">'));
+  for (const [modalId, titleId] of dismissibleModals) {
+    assert.match(html, new RegExp('<dialog class="modal" id="' + modalId + '" aria-labelledby="' + titleId + '" closedby="any">'));
     assert.match(html, new RegExp('<h3 id="' + titleId + '">[^<]+</h3>'));
   }
+  assert.match(html, /<dialog class="modal solid" id="bye" aria-labelledby="byeTitle" closedby="none">/);
+  assert.match(html, /<h3 id="byeTitle">[^<]+<\/h3>/);
+  assert.doesNotMatch(html, /role="dialog"|aria-modal="true"/);
 
-  let activeElement;
-  const trigger = {
-    isConnected: true,
-    focus() { activeElement = this; },
-  };
-  const first = {
-    hidden: false,
-    getClientRects: () => [1],
-    focus() { activeElement = this; },
-  };
-  const last = {
-    hidden: false,
-    getClientRects: () => [1],
-    focus() { activeElement = this; },
-  };
-  let context;
-  const dialog = {
-    hasAttribute: () => false,
-    querySelectorAll: () => [first, last],
-    contains: element => element === first || element === last,
-    focus() { activeElement = this; },
-  };
-  const closeButton = {click: () => context.closeModal("test")};
+  const attrs = {role: null};
+  const modalAttrs = new Map();
+  const modalListeners = {};
   const modal = {
-    style: {display: "none"},
-    classList: {contains: () => false},
-    querySelector: selector => selector === ".dlg" ? dialog : closeButton,
+    id: "test",
+    open: false,
+    showModalCalls: 0,
+    closeCalls: 0,
+    classList: {contains: name => name === "modal"},
+    hasAttribute: name => modalAttrs.has(name),
+    setAttribute: (name, value) => modalAttrs.set(name, value),
+    removeAttribute: name => modalAttrs.delete(name),
+    getAnimations: () => [],
+    addEventListener(type, handler) { modalListeners[type] = handler; },
+    showModal() { this.open = true; this.showModalCalls++; },
+    close() { this.open = false; this.closeCalls++; },
   };
-  const listeners = {};
+  const byeAttrs = new Map();
+  const byeListeners = {};
+  const byeModal = {
+    id: "bye",
+    open: false,
+    classList: {contains: name => name === "modal" || name === "solid"},
+    hasAttribute: name => byeAttrs.has(name),
+    setAttribute: (name, value) => byeAttrs.set(name, value),
+    removeAttribute: name => byeAttrs.delete(name),
+    addEventListener(type, handler) { byeListeners[type] = handler; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  };
+
+  const triggerAttrs = new Map([["interestfor", "tip-export"]]);
+  const trigger = {
+    textContent: "导出",
+    getAttribute: name => triggerAttrs.get(name) ?? null,
+    hasAttribute: name => triggerAttrs.has(name),
+    setAttribute: (name, value) => triggerAttrs.set(name, value),
+  };
+  const tip = {
+    id: "tip-export",
+    textContent: "导出上传记录",
+    getAttribute: name => attrs[name] ?? null,
+    setAttribute: (name, value) => { attrs[name] = value; },
+  };
+
   const document = {
-    get activeElement() { return activeElement; },
-    addEventListener(type, callback) { listeners[type] = callback; },
-    querySelectorAll: () => [modal],
+    addEventListener() {},
+    querySelectorAll(selector) {
+      if (selector === "dialog.modal") return [modal, byeModal];
+      if (selector === 'dialog.modal[closedby="any"]') return [modal];
+      if (selector === "[interestfor]") return [trigger];
+      return [];
+    },
   };
-  activeElement = trigger;
-  context = vm.createContext({document, $: id => id === "test" ? modal : {addEventListener() {}}});
+  const elements = {test: modal, bye: byeModal, "tip-export": tip};
+  const context = vm.createContext({
+    document,
+    setTimeout,
+    clearTimeout,
+    HTMLButtonElement: {prototype: {}},
+    HTMLElement: {prototype: {}},
+    CSS: {supports: () => false},
+    $: id => elements[id] || {addEventListener() {}},
+  });
   vm.runInContext(dialogs, context, {filename: "web/js/dialogs.js"});
 
   context.openModal("test");
-  assert.equal(modal.style.display, "flex");
-  assert.equal(activeElement, first);
+  assert.equal(modal.open, true);
+  assert.equal(modal.showModalCalls, 1);
 
-  activeElement = last;
-  let prevented = false;
-  listeners.keydown({key: "Tab", shiftKey: false, preventDefault() { prevented = true; }});
-  assert.equal(prevented, true);
-  assert.equal(activeElement, first);
+  await context.closeModal("test");
+  assert.equal(modal.open, false);
+  assert.equal(modal.closeCalls, 1);
 
-  prevented = false;
-  listeners.keydown({key: "Tab", shiftKey: true, preventDefault() { prevented = true; }});
-  assert.equal(prevented, true);
-  assert.equal(activeElement, last);
+  let byePrevented = false;
+  byeListeners.cancel({preventDefault() { byePrevented = true; }});
+  assert.equal(byePrevented, true);
 
-  listeners.keydown({key: "Escape", preventDefault() {}});
-  assert.equal(modal.style.display, "none");
-  assert.equal(activeElement, trigger);
+  assert.equal(attrs.role, "tooltip");
+  assert.equal(triggerAttrs.get("aria-describedby"), "tip-export");
 });
 
 
@@ -490,4 +516,63 @@ test("MK_UMI and MK_MK helpers and filter options are registered", () => {
     capMKDir: "2026-11-27",
     capISuit: "2026-11-27",
   });
+});
+
+test("speculation rules, LCP loading hints, tooltips, containment, and chunked yielding are configured", async () => {
+  const html = fs.readFileSync(path.resolve(__dirname, "..", "web/index.html"), "utf8");
+  const css = fs.readFileSync(path.resolve(__dirname, "..", "web/css/app.css"), "utf8");
+  const utilCode = fs.readFileSync(path.resolve(__dirname, "..", "web/js/util.js"), "utf8");
+  const tablesCode = fs.readFileSync(path.resolve(__dirname, "..", "web/js/tables.js"), "utf8");
+
+  assert.match(html, /<link rel="stylesheet" href="\/static\/css\/app\.css" fetchpriority="high">/);
+  assert.match(html, /<video id="vplayer" controls preload="none"><\/video>/);
+  assert.match(html, /<a class="btn icon" href="\/api\/export" download interestfor="tip-export">/);
+  assert.match(html, /<script src="\/static\/js\/util\.js" defer><\/script>/);
+  assert.match(html, /<script src="\/static\/js\/dialogs\.js" defer fetchpriority="low"><\/script>/);
+  assert.match(html, /<script src="\/static\/js\/video\.js" defer fetchpriority="low"><\/script>/);
+
+  const specMatch = html.match(/<script type="speculationrules">\s*([\s\S]*?)\s*<\/script>/);
+  assert.ok(specMatch, "Missing speculationrules script");
+  const rules = JSON.parse(specMatch[1]);
+  assert.equal(rules.prefetch[0].eagerness, "moderate");
+  assert.ok(JSON.stringify(rules.prefetch[0].where).includes("/api/*"));
+  assert.ok(JSON.stringify(rules.prefetch[0].where).includes("[download], .no-prefetch"));
+
+  for (const id of ["tip-export", "tip-config", "tip-shutdown", "tip-mv", "tip-umv", "tip-mvback", "tip-xls", "tip-groups", "tip-vprev", "tip-vnext"]) {
+    assert.ok(html.includes(`interestfor="${id}"`), `Missing trigger for ${id}`);
+    assert.ok(html.includes(`id="${id}" class="tip" popover="hint" role="tooltip"`), `Missing popover tip ${id}`);
+  }
+
+  assert.ok(css.includes("@starting-style"));
+  assert.ok(css.includes("transition-behavior:allow-discrete"));
+  assert.ok(css.includes("overscroll-behavior:contain"));
+  assert.ok(css.includes("@supports(position-area:block-start)"));
+  assert.ok(css.includes("@supports(container-type:anchored)"));
+  assert.ok(css.includes("content-visibility:auto"));
+
+  let usedSchedulerYield = false;
+  const ctxWithScheduler = vm.createContext({
+    setTimeout,
+    scheduler: {yield: () => { usedSchedulerYield = true; return Promise.resolve("yielded"); }},
+  });
+  vm.runInContext(utilCode, ctxWithScheduler);
+  assert.equal(await ctxWithScheduler.yieldToMain(), "yielded");
+  assert.equal(usedSchedulerYield, true);
+
+  const ctxFallback = vm.createContext({setTimeout});
+  vm.runInContext(utilCode, ctxFallback);
+  await ctxFallback.yieldToMain();
+
+  const ctxChunked = vm.createContext({setTimeout});
+  vm.runInContext(utilCode, ctxChunked);
+  vm.runInContext(tablesCode, ctxChunked);
+  const appendedChunks = [];
+  const mockTbody = {
+    isConnected: true,
+    insertAdjacentHTML(_pos, chunk) { appendedChunks.push(chunk); },
+  };
+  const items = Array.from({length: 205}, (_, index) => index);
+  const token = vm.runInContext("++tableRenderToken", ctxChunked);
+  await ctxChunked.renderTableRowsChunked(mockTbody, items, item => `<tr><td>${item}</td></tr>`, token);
+  assert.equal(appendedChunks.length, 3);
 });

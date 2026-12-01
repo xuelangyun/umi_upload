@@ -57,6 +57,25 @@ const REC_COLS = [
 ];
 
 const emptyRow = (n, msg) => `<tbody><tr><td class="empty" colspan="${n}">${msg}</td></tr></tbody>`;
+const TABLE_CHUNK_INITIAL = 80;
+const TABLE_CHUNK_SIZE = 120;
+let tableRenderToken = 0;
+
+/** 分块异步填充表格行，大列表渲染期间定时让出主线程以改善 INP */
+async function renderTableRowsChunked(tbody, items, buildRowHtml, renderToken) {
+  if (!tbody || renderToken !== tableRenderToken) return;
+  const firstEnd = Math.min(TABLE_CHUNK_INITIAL, items.length);
+  const appendChunk = html => {
+    if (typeof tbody.insertAdjacentHTML === 'function') tbody.insertAdjacentHTML('beforeend', html);
+    else tbody.innerHTML += html;
+  };
+  appendChunk(items.slice(0, firstEnd).map(buildRowHtml).join(''));
+  for (let i = firstEnd; i < items.length; i += TABLE_CHUNK_SIZE) {
+    await yieldToMain();
+    if (renderToken !== tableRenderToken || !tbody.isConnected) return;
+    appendChunk(items.slice(i, i + TABLE_CHUNK_SIZE).map(buildRowHtml).join(''));
+  }
+}
 
 function uploadRecordsEmptyMessage(filters = S.F) {
   const keys = ['fmt', 'type', 'status', 'device', 'cap_date', 'operator', 'task', 'location', 'q'];
@@ -113,11 +132,20 @@ function drawRecords(ps) {
   $('cards').innerHTML = `查询结果：<b>${RS.total}</b> 条记录 · <b>${RS.datasets || 0}</b> 个数据集 · 累计采集时长 <b>${hms(RS.duration)}</b> · 体积 <b>${sz(RS.size)}</b> <span class="muted">｜ 已上传 ${RS.ok_datasets || 0} 个 · ${hms(RS.ok_duration)} · ${sz(RS.ok_size)}</span>`;
   if (shouldRenderTable(2, S.RH, S.page, ps)) {
     const RC = REC_COLS;
-    $('tb').innerHTML = '<thead><tr>' + RC.map(c => `<th class="${c[1] ? 'n' : ''}">${c[0]}</th>`).join('') + '</tr></thead>' +
-      (S.RH.length ? '<tbody>' + S.RH.map(h => {
-        const cp = h.cap_date || capOf(h.rel), dw = dwOf(cp, h.dir_date);
-        return `<tr class="${dw ? 'dw' : ''}">${RC.map(c => c[2](h, dw, cp)).join('')}</tr>`;
-      }).join('') + '</tbody>' : emptyRow(RC.length, uploadRecordsEmptyMessage()));
+    const renderToken = ++tableRenderToken;
+    const headHtml = '<thead><tr>' + RC.map(c => `<th class="${c[1] ? 'n' : ''}">${c[0]}</th>`).join('') + '</tr></thead>';
+    const buildRecordRow = h => {
+      const cp = h.cap_date || capOf(h.rel), dw = dwOf(cp, h.dir_date);
+      return `<tr class="${dw ? 'dw' : ''}">${RC.map(c => c[2](h, dw, cp)).join('')}</tr>`;
+    };
+    if (!S.RH.length) {
+      $('tb').innerHTML = headHtml + emptyRow(RC.length, uploadRecordsEmptyMessage());
+    } else if (S.RH.length <= TABLE_CHUNK_INITIAL) {
+      $('tb').innerHTML = headHtml + '<tbody>' + S.RH.map(buildRecordRow).join('') + '</tbody>';
+    } else {
+      $('tb').innerHTML = headHtml + '<tbody></tbody>';
+      renderTableRowsChunked($('tb').querySelector('tbody'), S.RH, buildRecordRow, renderToken);
+    }
   }
 }
 
@@ -158,9 +186,17 @@ function drawDatasets(ps) {
   };
   if (shouldRenderTable(1, S.R, S.page, ps, S.selectionVersion)) {
     const DC = DATA_COLS;
-    $('tb').innerHTML = `<caption class="sr-only">数据集列表。可排序列可通过列标题按钮排序；再次操作可切换排序方向。</caption><thead><tr><th><input type="checkbox" id="all" aria-label="全选当前筛选结果" title="全选当前筛选结果（含所有页）"></th>${DC.map(th).join('')}</tr></thead>` +
-      (page.length ? '<tbody>' + page.map(r => `<tr class="${S.sel.has(r.id) ? 'sel' : ''}${rowWarn(r) ? ' dw' : ''}"><td><input type="checkbox" data-id="${r.id}" aria-label="选择会话 ${esc(r.name)}" ${S.sel.has(r.id) ? 'checked' : ''}></td>${DC.map(c => c[3](r)).join('')}</tr>`).join('') + '</tbody>'
-        : emptyRow(DC.length + 1, S.D.length ? '没有符合条件的数据' : '还没有数据：先「＋ 添加目录」选择盘符/目录，再点「扫描」'));
+    const renderToken = ++tableRenderToken;
+    const headHtml = `<caption class="sr-only">数据集列表。可排序列可通过列标题按钮排序；再次操作可切换排序方向。</caption><thead><tr><th><input type="checkbox" id="all" aria-label="全选当前筛选结果" title="全选当前筛选结果（含所有页）"></th>${DC.map(th).join('')}</tr></thead>`;
+    const buildDatasetRow = r => `<tr class="${S.sel.has(r.id) ? 'sel' : ''}${rowWarn(r) ? ' dw' : ''}"><td><input type="checkbox" data-id="${r.id}" aria-label="选择会话 ${esc(r.name)}" ${S.sel.has(r.id) ? 'checked' : ''}></td>${DC.map(c => c[3](r)).join('')}</tr>`;
+    if (!page.length) {
+      $('tb').innerHTML = headHtml + emptyRow(DC.length + 1, S.D.length ? '没有符合条件的数据' : '还没有数据：先「＋ 添加目录」选择盘符/目录，再点「扫描」');
+    } else if (page.length <= TABLE_CHUNK_INITIAL) {
+      $('tb').innerHTML = headHtml + '<tbody>' + page.map(buildDatasetRow).join('') + '</tbody>';
+    } else {
+      $('tb').innerHTML = headHtml + '<tbody></tbody>';
+      renderTableRowsChunked($('tb').querySelector('tbody'), page, buildDatasetRow, renderToken);
+    }
     const all = $('all'); if (all) all.checked = S.R.length > 0 && S.R.every(r => S.sel.has(r.id));
   }
 }

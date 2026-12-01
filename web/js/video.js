@@ -38,6 +38,7 @@ function stepVideo(el) {                                 // 在当前（筛选�
   if (n) showVideo(n.id); else toast(+el.dataset.d > 0 ? '已经是最后一个' : '已经是第一个');
 }
 function closeVideo() { stopVideo(); V.id = ''; closeModal('vm'); }
+$('vm')?.addEventListener?.('close', () => { stopVideo(); V.id = ''; });
 async function videoMove(el) {                           // 先停播放释放文件，再走统一的「移动预览 → 确认」
   const id = V.id, to = el.dataset.to; closeVideo(); await openMoveManual([id], to);
 }

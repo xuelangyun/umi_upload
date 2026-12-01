@@ -102,7 +102,10 @@ td.room{cursor:pointer;font:12px var(--mono)}td.room:hover{text-decoration:under
 #lg{height:112px;overflow:auto;padding:6px 10px;color:#b8e6cf;font:11px/1.55 var(--mono);white-space:pre-wrap;resize:vertical}#lg .e{color:#ff9b93}#lg .o{color:#7fe3b5}#lg .h{color:#fff;font-weight:700}
 .logbox.fold #lg{display:none}
 .toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:8px 16px;border-radius:var(--r);box-shadow:var(--sh);display:none;z-index:30;max-width:80vw}
-.modal{position:fixed;inset:0;background:rgba(10,18,14,.5);backdrop-filter:blur(2px);display:none;align-items:center;justify-content:center;z-index:20}.modal.solid{background:var(--bg)}
+dialog.modal{padding:0;border:0;background:transparent;color:inherit;max-width:none;max-height:none;overflow:visible;margin:auto}
+dialog.modal:modal{overscroll-behavior:contain}
+dialog.modal::backdrop{overflow:hidden;overscroll-behavior:contain;background:rgba(10,18,14,.5);backdrop-filter:blur(2px)}
+dialog.modal.solid::backdrop{background:var(--bg);backdrop-filter:none}
 .dlg{background:var(--sf);border:1px solid var(--ln);border-radius:12px;padding:18px 20px;width:min(540px,94vw);max-height:88vh;overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.25)}.dlg.wide{width:min(780px,94vw)}
 .dlg h3{margin:0 0 6px;font-size:15px}.dlg label{display:block;margin:9px 0 3px;color:var(--mu);font-size:12px}.dlg input:not([type=checkbox]),.dlg select{width:100%}.dlg .row{display:flex;gap:8px}
 .dlg-f{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
@@ -466,3 +469,56 @@ button,select,.btn{touch-action:manipulation}
 #mbody th,#mbody td{padding:5px 7px;white-space:nowrap}
 #mbody td:nth-child(6){font-family:var(--mono);font-size:11.5px}
 @media(max-width:640px){#mm .dlg{width:calc(100vw - 20px);max-height:94dvh}}
+
+/* ---- 现代弹窗顶层动画（@starting-style + allow-discrete，含减弱动效适配） ---- */
+dialog.modal{opacity:0;transition-property:opacity,transform,display,overlay;transition-duration:.2s;transition-timing-function:cubic-bezier(.2,0,0,1);transition-behavior:allow-discrete}
+dialog.modal::backdrop{opacity:0;transition-property:opacity,display,overlay;transition-duration:.2s;transition-timing-function:cubic-bezier(.2,0,0,1);transition-behavior:allow-discrete}
+dialog.modal[open]:where(:not([data-closing])){opacity:1}
+dialog.modal[open]:where(:not([data-closing]))::backdrop{opacity:1}
+@starting-style{
+  dialog.modal[open]:where(:not([data-closing])){opacity:0}
+  dialog.modal[open]:where(:not([data-closing]))::backdrop{opacity:0}
+}
+@media(prefers-reduced-motion:no-preference){
+  dialog.modal{transform:translateY(8px) scale(.98)}
+  dialog.modal[open]:where(:not([data-closing])){transform:translateY(0) scale(1)}
+  @starting-style{
+    dialog.modal[open]:where(:not([data-closing])){transform:translateY(8px) scale(.98)}
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  dialog.modal,dialog.modal::backdrop{transition-duration:.1s!important}
+}
+
+/* ---- Popover 工具提示与 CSS 锚点定位 ---- */
+[interestfor]{--interest-delay-start:.18s;interest-delay-start:var(--interest-delay-start);--interest-delay-end:.12s;interest-delay-end:var(--interest-delay-end)}
+[popover].tip{padding:6px 10px;border:1px solid color-mix(in srgb,var(--tx) 18%,transparent);border-radius:var(--r);background:var(--tx);color:var(--bg);font-size:12px;line-height:1.45;max-width:min(340px,86vw);box-shadow:var(--sh);opacity:0;transition-property:opacity,display,overlay;transition-duration:.15s;transition-timing-function:cubic-bezier(.2,0,0,1);transition-behavior:allow-discrete}
+[popover].tip:is(:popover-open,.\:popover-open){opacity:1}
+@starting-style{
+  [popover].tip:popover-open{opacity:0}
+}
+@supports not selector(:popover-open){
+  [popover]:not(.\:popover-open){display:none}
+}
+@supports(position-area:block-start){
+  [popover].tip{inset:auto;margin:0;position-area:block-start;margin-block-end:8px;position-try-fallbacks:flip-block}
+  @supports(container-type:anchored){
+    [popover].tip{overflow:visible;container-type:anchored}
+    [popover].tip::after{content:"";position:absolute;left:50%;top:100%;transform:translateX(-50%);border:5px solid transparent;border-top-color:var(--tx)}
+    @container anchored(fallback:flip-block){
+      [popover].tip{margin-block-end:0;margin-block-start:8px}
+      [popover].tip::after{top:auto;bottom:100%;border-top-color:transparent;border-bottom-color:var(--tx)}
+    }
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  [popover].tip{transition-duration:.1s!important}
+}
+
+/* ---- CSS 内容隔离与离屏跳过渲染（优化长任务与 INP） ---- */
+.table-wrap tbody tr{content-visibility:auto;contain-intrinsic-size:auto 34px}
+#mbody tbody tr{content-visibility:auto;contain-intrinsic-size:auto 28px}
+.dirlist div,.pbody div{content-visibility:auto;contain-intrinsic-size:auto 30px}
+@supports not (content-visibility:auto){
+  .table-wrap tbody tr,#mbody tbody tr,.dirlist div,.pbody div{contain:layout style paint}
+}

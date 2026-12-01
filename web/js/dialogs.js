@@ -1,72 +1,201 @@
-/* 弹窗：扫描提示、目录选择、OSS 配置、退出服务。 */
-const MODAL_FOCUSABLE = 'a[href],area[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),iframe,video[controls],audio[controls],[contenteditable="true"],[tabindex]:not([tabindex="-1"])';
-const modalReturnFocus = new WeakMap();
+/* 弹窗与提示浮层：原生 <dialog> 顶层控制、动画降级适配与 Popover 提示初始化。 */
+let supportsDisplayTransition;
 
+/** 检测当前浏览器是否支持 display 离散过渡动画 */
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (typeof CSS === 'undefined' || !CSS.supports?.('transition-behavior', 'allow-discrete') || typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+/** 检测当前环境是否原生支持 overlay 与离散显示顶层退场过渡 */
+function supportsTopLayerExit() {
+  return Boolean(typeof CSS !== 'undefined' && CSS.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+
+/** 对不支持原生顶层退场过渡的弹窗执行 data-closing 动画后关闭 */
+async function animateCloseDialog(modal) {
+  if (!modal || !modal.open) return;
+  modal.setAttribute('data-closing', '');
+  const animations = typeof modal.getAnimations === 'function' ? modal.getAnimations({subtree: true}) : [];
+  if (animations.length > 0) {
+    await Promise.race([
+      Promise.allSettled(animations.map(animation => animation.finished)),
+      new Promise(resolve => setTimeout(resolve, 2000)),
+    ]);
+  }
+  if (!modal.hasAttribute('data-closing')) return;
+  modal.removeAttribute('data-closing');
+  if (modal.open) modal.close();
+}
+
+/** 以原生模态弹窗方式打开指定 ID 的 dialog */
 function openModal(id) {
   const modal = $(id);
-  if (!modal || modal.style.display === 'flex') return;
-  const dialog = modal.querySelector('.dlg');
-  modalReturnFocus.set(modal, document.activeElement);
-  modal.style.display = 'flex';
-  if (!dialog) return;
-  if (!dialog.hasAttribute('tabindex')) dialog.tabIndex = -1;
-  const focusTarget = [...dialog.querySelectorAll(MODAL_FOCUSABLE)]
-    .find(el => !el.hidden && el.getClientRects().length > 0) || dialog;
-  focusTarget.focus({preventScroll: true});
+  if (!modal) return;
+  modal.removeAttribute?.('data-closing');
+  if (!modal.open) modal.showModal();
 }
 
-function closeModal(id) {
+/** 关闭指定 ID 的模态弹窗，并在需要时执行兼容退场过渡 */
+async function closeModal(id) {
   const modal = $(id);
-  if (!modal) return;
-  modal.style.display = 'none';
-  const previous = modalReturnFocus.get(modal);
-  modalReturnFocus.delete(modal);
-  if (previous?.isConnected && typeof previous.focus === 'function') {
-    previous.focus({preventScroll: true});
+  if (!modal || !modal.open) return;
+  if (supportsTopLayerExit()) {
+    modal.close();
+    return;
+  }
+  await animateCloseDialog(modal);
+}
+
+/** 判断指针事件坐标是否落在弹窗内容区域外侧，用于 closedby 兜底 */
+function isOutsideDialogBounds(event, modal) {
+  const rect = modal.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+}
+
+/** 初始化所有原生 dialog 的防误关控制、退出动画拦截与 closedby 兼容兜底 */
+function initDialogs() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  for (const modal of document.querySelectorAll('dialog.modal')) {
+    if (modal.classList.contains('solid')) {
+      modal.addEventListener?.('cancel', event => event.preventDefault());
+      continue;
+    }
+    if (!supportsTopLayerExit()) {
+      modal.addEventListener?.('cancel', event => {
+        event.preventDefault();
+        closeModal(modal.id);
+      });
+    }
+  }
+  if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+    for (const modal of document.querySelectorAll('dialog.modal[closedby="any"]')) {
+      let pressedOutside = false;
+      modal.addEventListener?.('pointerdown', event => { pressedOutside = isOutsideDialogBounds(event, modal); });
+      modal.addEventListener?.('pointerup', event => {
+        if (pressedOutside && isOutsideDialogBounds(event, modal)) closeModal(modal.id);
+        pressedOutside = false;
+      });
+    }
   }
 }
 
-function handleModalKeydown(event) {
-  let modal = null;
-  for (const candidate of document.querySelectorAll('.modal')) {
-    if (candidate.style.display === 'flex') modal = candidate;
-  }
-  if (!modal) return;
+/** 预先为 [interestfor] 触发器绑定无障碍语义（role="tooltip" 与 aria-describedby），并设置提示兜底 */
+function initTooltips() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  const triggers = document.querySelectorAll('[interestfor]');
+  if (!triggers || !triggers.length) return;
 
-  if (event.key === 'Escape') {
-    if (modal.classList.contains('solid')) return;
-    const closeButton = modal.querySelector('[data-act="closeVideo"], [data-act="closeModal"]');
-    if (closeButton) {
-      event.preventDefault();
-      closeButton.click();
+  const hasNativeInterest = typeof HTMLButtonElement !== 'undefined' && 'interestForElement' in HTMLButtonElement.prototype;
+  const hasNativePopover = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+  const hasAnchorPos = typeof CSS !== 'undefined' && CSS.supports?.('position-area', 'block-start');
+  let activeTip = null;
+  let showTimer = null;
+  let hideTimer = null;
+
+  const closeActiveTip = () => {
+    clearTimeout(showTimer);
+    clearTimeout(hideTimer);
+    if (activeTip && activeTip.matches?.(':popover-open')) activeTip.hidePopover?.();
+    activeTip = null;
+  };
+
+  if (!hasNativeInterest && hasNativePopover) {
+    document.addEventListener?.('keydown', event => {
+      if (event.key === 'Escape' && activeTip) closeActiveTip();
+    });
+  }
+
+  const positionFallbackTip = (trigger, tip) => {
+    const triggerRect = trigger.getBoundingClientRect();
+    tip.style.position = 'fixed';
+    tip.style.inset = 'auto';
+    tip.style.margin = '0';
+    const tipRect = tip.getBoundingClientRect();
+    const viewW = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const viewH = window.innerHeight || document.documentElement.clientHeight || 768;
+    const left = Math.max(8, Math.min(triggerRect.left + (triggerRect.width - tipRect.width) / 2, viewW - tipRect.width - 8));
+    let top = triggerRect.top - tipRect.height - 8;
+    if (top < 8) top = Math.min(triggerRect.bottom + 8, viewH - tipRect.height - 8);
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(Math.max(8, top)) + 'px';
+  };
+
+  for (const trigger of triggers) {
+    const tipId = trigger.getAttribute('interestfor');
+    if (!tipId) continue;
+    const tip = $(tipId);
+    if (!tip) continue;
+
+    if (!tip.getAttribute('role')) tip.setAttribute('role', 'tooltip');
+    const hintText = String(tip.textContent || '').replace(/\s+/g, ' ').trim();
+    const triggerLabel = String(trigger.getAttribute('aria-label') || trigger.textContent || '').replace(/\s+/g, ' ').trim();
+    if (hintText && hintText !== triggerLabel && !trigger.hasAttribute('aria-describedby') && !trigger.hasAttribute('aria-labelledby')) {
+      trigger.setAttribute('aria-describedby', tipId);
     }
-    return;
-  }
-  if (event.key !== 'Tab') return;
 
-  const dialog = modal.querySelector('.dlg');
-  if (!dialog) return;
-  const focusable = [...dialog.querySelectorAll(MODAL_FOCUSABLE)]
-    .filter(el => !el.hidden && el.getClientRects().length > 0);
-  if (!focusable.length) {
-    event.preventDefault();
-    dialog.focus();
-    return;
-  }
-
-  const first = focusable[0], last = focusable[focusable.length - 1];
-  if (event.shiftKey) {
-    if (document.activeElement === first || !dialog.contains(document.activeElement)) {
-      event.preventDefault();
-      last.focus();
+    if (hasNativeInterest) continue;
+    if (!hasNativePopover || typeof tip.showPopover !== 'function') {
+      if (hintText && !trigger.getAttribute('title')) trigger.setAttribute('title', hintText);
+      continue;
     }
-  } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
-    event.preventDefault();
-    first.focus();
+
+    const anchorToken = `--tip-src-${tipId}`;
+    const openTip = () => {
+      clearTimeout(hideTimer);
+      if (activeTip && activeTip !== tip && activeTip.matches?.(':popover-open')) {
+        activeTip.hidePopover?.();
+      }
+      if (hasAnchorPos) {
+        trigger.style.anchorName = anchorToken;
+        tip.style.positionAnchor = anchorToken;
+      }
+      if (!tip.matches?.(':popover-open')) tip.showPopover();
+      activeTip = tip;
+      if (!hasAnchorPos && typeof tip.getBoundingClientRect === 'function') positionFallbackTip(trigger, tip);
+    };
+    const scheduleShow = delay => {
+      clearTimeout(hideTimer);
+      clearTimeout(showTimer);
+      showTimer = setTimeout(openTip, activeTip ? 0 : delay);
+    };
+    const scheduleHide = () => {
+      clearTimeout(showTimer);
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (tip.matches?.(':popover-open')) tip.hidePopover();
+        if (activeTip === tip) activeTip = null;
+      }, 120);
+    };
+
+    trigger.addEventListener?.('pointerenter', () => scheduleShow(180));
+    trigger.addEventListener?.('pointerleave', scheduleHide);
+    trigger.addEventListener?.('focusin', () => scheduleShow(0));
+    trigger.addEventListener?.('focusout', scheduleHide);
+    trigger.addEventListener?.('keydown', event => {
+      if (event.key === 'Escape' && tip.matches?.(':popover-open')) {
+        clearTimeout(showTimer);
+        tip.hidePopover();
+        if (activeTip === tip) activeTip = null;
+      }
+    });
+    tip.addEventListener?.('pointerenter', () => clearTimeout(hideTimer));
+    tip.addEventListener?.('pointerleave', scheduleHide);
   }
 }
 
-document.addEventListener('keydown', handleModalKeydown);
+initDialogs();
+initTooltips();
 
 /* ---- 扫描提示（扫描问题 + 数据行的日期/房间提示） ---- */
 function openProblems() {

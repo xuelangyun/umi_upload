@@ -74,3 +74,11 @@ function toast(msg) {
   const e = $('toast'); e.textContent = msg; e.style.display = 'block';
   clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', Math.min(3000 + msg.length * 60, 9000));
 }
+
+/** 让出主线程执行权以降低长任务阻塞与 INP 延迟 */
+function yieldToMain() {
+  if (typeof globalThis !== 'undefined' && globalThis.scheduler && typeof globalThis.scheduler.yield === 'function') {
+    return globalThis.scheduler.yield();
+  }
+  return new Promise(resolve => setTimeout(resolve, 0));
+}

@@ -4,7 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UMI 数据中心</title>
-<link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/app.css" fetchpriority="high">
+<script type="speculationrules">
+{
+  "prefetch": [
+    {
+      "where": {
+        "and": [
+          { "href_matches": "/*" },
+          { "not": { "href_matches": "/api/*" } },
+          { "not": { "selector_matches": "[download], .no-prefetch" } }
+        ]
+      },
+      "eagerness": "moderate"
+    }
+  ]
+}
+</script>
 </head>
 <body>
 <!-- 页面结构（自上而下）：应用栏 → 中断提示 → [数据源 | 进度] → 工具栏(页签+操作) → 过滤条 → 汇总/分页 → 表格 → 日志。
@@ -20,9 +36,9 @@
     <div class="ctl" title="基于阿里云 OSS Go SDK 上传：逐文件夹（上个文件夹传完再传下一个）；逐分片（每个文件夹传完即核对远端列表，后台提前算哈希）；流水线（整会话连续上传，无文件夹间空档，带宽利用最高）"><label>顺序</label>
       <div class="seg" role="group" aria-label="上传顺序"><button data-act="cfg" data-k="order" data-v="folder">逐文件夹</button><button data-act="cfg" data-k="order" data-v="slice">逐分片</button><button data-act="cfg" data-k="order" data-v="pipeline">流水线</button></div></div>
     <span class="vsep"></span>
-    <a class="btn icon" href="/api/export" title="导出上传记录（官方客户端 upload-history 格式）"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>导出</a>
-    <button class="btn icon" data-act="openConfig" title="OSS / 并发配置"><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>配置</button>
-    <button class="btn icon danger" data-act="shutdown" title="退出服务（等同于关闭 cmd 窗口）"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v9M6.4 6.4a8 8 0 1011.2 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>退出</button>
+    <a class="btn icon" href="/api/export" download interestfor="tip-export"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>导出</a>
+    <button class="btn icon" data-act="openConfig" interestfor="tip-config"><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>配置</button>
+    <button class="btn icon danger" data-act="shutdown" interestfor="tip-shutdown"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v9M6.4 6.4a8 8 0 1011.2 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>退出</button>
   </div>
 </header>
 
@@ -74,9 +90,9 @@
   <span class="grow"></span>
   <label class="check"><input type="checkbox" id="force"> 含已上传</label>
   <span class="grp" id="mvGrp" hidden><span class="grp-l">标定整理</span>
-    <button class="btn act small" id="mvBtn" data-act="openMove" title="ISuit-V3：自动列出 umi_normal 下需要整理的目录（标定 → umi_calibration、任务名含 UMI → MK_UMI、以 _MK 结尾的设备目录 → MK_MK），确认后同盘改名移动" hidden>ISuit 自动</button>
-    <button class="btn act small" id="umvBtn" data-act="openMove" data-to="calibration" title="UMI_v3：先点会话名看视频（画面里有二维码 = 标定），勾选后移到 umi_calibration" hidden>UMI 移到标定</button>
-    <button class="btn act small" id="mvBackBtn" data-act="openMove" data-to="normal" title="UMI_v3：把勾选的标定会话移回 umi_normal（选错了可以改回来）" hidden>UMI 移回常规</button></span>
+    <button class="btn act small" id="mvBtn" data-act="openMove" interestfor="tip-mv" hidden>ISuit 自动</button>
+    <button class="btn act small" id="umvBtn" data-act="openMove" data-to="calibration" interestfor="tip-umv" hidden>UMI 移到标定</button>
+    <button class="btn act small" id="mvBackBtn" data-act="openMove" data-to="normal" interestfor="tip-mvback" hidden>UMI 移回常规</button></span>
   <button class="btn act" data-act="run" data-a="verify">快速校验</button>
   <button class="btn act" data-act="run" data-a="verify_deep">深度校验</button>
   <button class="btn primary act" id="bup" data-act="run" data-a="upload">上传选中</button>
@@ -90,7 +106,7 @@
   <button class="btn primary" data-act="query">查询</button><button class="btn" data-act="clear">清除</button>
 </div></div>
 
-<div class="summary"><div id="cards" class="summary-text"></div><button class="btn small" id="xlsBtn" data-act="exportXlsx" hidden title="按当前查询条件导出上传记录为 Excel（含汇总、按设备、按人员）">导出 Excel</button><button class="btn small" data-act="openGroups" title="按设备 / 按人员 查看累计采集时长">明细</button>
+<div class="summary"><div id="cards" class="summary-text"></div><button class="btn small" id="xlsBtn" data-act="exportXlsx" hidden interestfor="tip-xls">导出 Excel</button><button class="btn small" data-act="openGroups" interestfor="tip-groups">明细</button>
   <div class="pager"><button class="btn small" aria-label="上一页" data-act="page" data-d="-1">‹</button><span id="pgi" class="muted"></span><button class="btn small" aria-label="下一页" data-act="page" data-d="1">›</button>
     <select id="ps" aria-label="每页条数" data-change="pagesize" class="narrow"><option value="all" selected>全部</option><option value="50">50</option><option value="100">100</option><option value="200">200</option><option value="500">500</option></select><span class="muted">条/页</span></div></div>
 
@@ -104,32 +120,32 @@
 <div id="toast" class="toast"></div>
 
 <!-- 弹窗：目录选择 / 扫描提示 / OSS 配置；退出后的遮罩 -->
-<div class="modal" id="mb" role="dialog" aria-modal="true" aria-labelledby="mbTitle"><div class="dlg"><h3 id="mbTitle">添加数据根目录</h3><div class="muted">可多选，支持整个盘符；勾选后点「添加所选」，未勾选则添加当前目录</div>
+<dialog class="modal" id="mb" aria-labelledby="mbTitle" closedby="any"><div class="dlg"><h3 id="mbTitle">添加数据根目录</h3><div class="muted">可多选，支持整个盘符；勾选后点「添加所选」，未勾选则添加当前目录</div>
   <div class="muted" id="bp"></div><div class="muted ok-text" id="bh"></div><div class="dirlist" id="bl"></div>
-  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mb">取消</button><button class="btn primary" data-act="addRoots">添加所选</button></div></div></div>
+  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mb">取消</button><button class="btn primary" data-act="addRoots">添加所选</button></div></div></dialog>
 
-<div class="modal" id="mg" role="dialog" aria-modal="true" aria-labelledby="mgTitle"><div class="dlg wide"><h3 id="mgTitle">累计采集时长明细</h3><div class="muted" id="gscope"></div><div id="gbody" class="gbody"></div>
-  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mg">关闭</button></div></div></div>
+<dialog class="modal" id="mg" aria-labelledby="mgTitle" closedby="any"><div class="dlg wide"><h3 id="mgTitle">累计采集时长明细</h3><div class="muted" id="gscope"></div><div id="gbody" class="gbody"></div>
+  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mg">关闭</button></div></div></dialog>
 
-<div class="modal" id="mm" role="dialog" aria-modal="true" aria-labelledby="mmTitle"><div class="dlg wide xl"><h3 id="mmTitle">整理错放数据（ISuit-V3）</h3>
+<dialog class="modal" id="mm" aria-labelledby="mmTitle" closedby="any"><div class="dlg wide xl"><h3 id="mmTitle">整理错放数据（ISuit-V3）</h3>
   <div class="muted" id="mmDesc">umi_normal 下被判定需要整理的会话与设备目录（标定 → umi_calibration；任务名含 UMI → MK_UMI；以 _MK 结尾的设备目录 → MK_MK）。只做改名移动，不复制、不覆盖。</div>
   <div id="mbody" class="gbody"></div><div id="mres" class="mres"></div>
-  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mm">关闭</button><button class="btn primary" id="mgo" data-act="doMove">移动选中</button></div></div></div>
+  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mm">关闭</button><button class="btn primary" id="mgo" data-act="doMove">移动选中</button></div></div></dialog>
 
-<div class="modal" id="vm" role="dialog" aria-modal="true" aria-labelledby="vtitle"><div class="dlg wide xl vdlg"><h3 id="vtitle">视频预览</h3>
+<dialog class="modal" id="vm" aria-labelledby="vtitle" closedby="any"><div class="dlg wide xl vdlg"><h3 id="vtitle">视频预览</h3>
   <div class="muted" id="vinfo"></div>
   <div class="vbar"><select id="vsel" aria-label="选择相机视频" title="选择相机视频"></select><label class="vlab">倍速<select id="vrate"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select></label>
-    <button class="btn small" data-act="stepVideo" data-d="-1" title="列表里的上一个会话">◀ 上一个</button><button class="btn small" data-act="stepVideo" data-d="1" title="列表里的下一个会话">下一个 ▶</button></div>
-  <video id="vplayer" controls preload="metadata"></video>
+    <button class="btn small" data-act="stepVideo" data-d="-1" interestfor="tip-vprev">◀ 上一个</button><button class="btn small" data-act="stepVideo" data-d="1" interestfor="tip-vnext">下一个 ▶</button></div>
+  <video id="vplayer" controls preload="none"></video>
   <div class="muted" id="vdur"></div><div class="e-text" id="verr"></div>
   <div class="muted vhint">判断方法：<b>画面里出现二维码 = 标定</b>；标定视频的播放时间通常小于 3 分钟。确认后点下面的按钮移动整个会话文件夹（只改名移动，不复制、不覆盖；原来的会话在 OSS 上的路径会随之变化，已上传的需要重新上传）。</div>
   <div class="dlg-f"><button class="btn" data-act="videoFolder">打开文件夹</button><span class="grow"></span><button class="btn" data-act="closeVideo">关闭</button>
-    <button class="btn primary" id="vmove" data-act="videoMove"></button></div></div></div>
+    <button class="btn primary" id="vmove" data-act="videoMove"></button></div></div></dialog>
 
-<div class="modal" id="mp" role="dialog" aria-modal="true" aria-labelledby="mpTitle"><div class="dlg wide"><h3 id="mpTitle">扫描提示</h3><div id="pbody" class="pbody"></div>
-  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mp">关闭</button></div></div></div>
+<dialog class="modal" id="mp" aria-labelledby="mpTitle" closedby="any"><div class="dlg wide"><h3 id="mpTitle">扫描提示</h3><div id="pbody" class="pbody"></div>
+  <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mp">关闭</button></div></div></dialog>
 
-<div class="modal" id="mc" role="dialog" aria-modal="true" aria-labelledby="mcTitle"><div class="dlg config-dlg">
+<dialog class="modal" id="mc" aria-labelledby="mcTitle" closedby="any"><div class="dlg config-dlg">
   <div class="config-head"><div><h3 id="mcTitle">存储与并发配置</h3><div class="muted">修改后立即生效；运行中的上传不会被中断。</div></div></div>
   <section class="cfg-profile">
     <h4 class="sec">配置方案</h4>
@@ -175,18 +191,30 @@
   </div>
   <div class="muted" id="cmsg"></div>
   <div class="dlg-f"><button class="btn" data-act="closeModal" data-m="mc">关闭</button><button class="btn" data-act="saveConfig">保存</button><button class="btn primary" data-act="saveConfig" data-test="1">保存并测试</button></div>
-</div></div>
+</div></dialog>
 
-<div class="modal solid" id="bye" role="dialog" aria-modal="true" aria-labelledby="byeTitle"><div class="dlg"><h3 id="byeTitle">服务已停止</h3><div class="muted">可以关闭此页面。再次使用请直接运行 umi_upload.exe（或 start.bat）。</div></div></div>
+<dialog class="modal solid" id="bye" aria-labelledby="byeTitle" closedby="none"><div class="dlg"><h3 id="byeTitle">服务已停止</h3><div class="muted">可以关闭此页面。再次使用请直接运行 umi_upload.exe（或 start.bat）。</div></div></dialog>
 
-<!-- 脚本按依赖顺序加载（均为普通脚本，共享全局）：util → api → panel → filters → tables → dialogs → main -->
-<script src="/static/js/util.js"></script>
-<script src="/static/js/api.js"></script>
-<script src="/static/js/panel.js"></script>
-<script src="/static/js/filters.js"></script>
-<script src="/static/js/tables.js"></script>
-<script src="/static/js/dialogs.js"></script>
-<script src="/static/js/video.js"></script>
-<script src="/static/js/main.js"></script>
+<!-- 提示浮层：使用 Popover API 与 CSS 锚点定位 -->
+<div id="tip-export" class="tip" popover="hint" role="tooltip">导出上传记录（官方客户端 upload-history 格式）</div>
+<div id="tip-config" class="tip" popover="hint" role="tooltip">OSS / 并发配置</div>
+<div id="tip-shutdown" class="tip" popover="hint" role="tooltip">退出服务（等同于关闭 cmd 窗口）</div>
+<div id="tip-mv" class="tip" popover="hint" role="tooltip">ISuit-V3：自动列出 umi_normal 下需要整理的目录（标定 → umi_calibration、任务名含 UMI → MK_UMI、以 _MK 结尾的设备目录 → MK_MK），确认后同盘改名移动</div>
+<div id="tip-umv" class="tip" popover="hint" role="tooltip">UMI_v3：先点会话名看视频（画面里有二维码 = 标定），勾选后移到 umi_calibration</div>
+<div id="tip-mvback" class="tip" popover="hint" role="tooltip">UMI_v3：把勾选的标定会话移回 umi_normal（选错了可以改回来）</div>
+<div id="tip-xls" class="tip" popover="hint" role="tooltip">按当前查询条件导出上传记录为 Excel（含汇总、按设备、按人员）</div>
+<div id="tip-groups" class="tip" popover="hint" role="tooltip">按设备 / 按人员 查看累计采集时长</div>
+<div id="tip-vprev" class="tip" popover="hint" role="tooltip">列表里的上一个会话</div>
+<div id="tip-vnext" class="tip" popover="hint" role="tooltip">列表里的下一个会话</div>
+
+<!-- 脚本按依赖顺序延迟加载（保持顺序且不阻塞首屏渲染）：util → api → panel → filters → tables → dialogs → video → main -->
+<script src="/static/js/util.js" defer></script>
+<script src="/static/js/api.js" defer></script>
+<script src="/static/js/panel.js" defer></script>
+<script src="/static/js/filters.js" defer></script>
+<script src="/static/js/tables.js" defer></script>
+<script src="/static/js/dialogs.js" defer fetchpriority="low"></script>
+<script src="/static/js/video.js" defer fetchpriority="low"></script>
+<script src="/static/js/main.js" defer></script>
 </body>
 </html>
