@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -766,12 +765,6 @@ func inspectWithTiming(ds *DatasetMeta, prev *DatasetRecord, pad bool) (*Dataset
 	rec.Sig = sig
 
 	elapsed := time.Since(inspectStarted)
-	if elapsed >= 100*time.Millisecond {
-		log.Printf("scan: slow_inspect name=%q total=%s sig=%s conf=%s stats=%s umi_times=%s cached=%t",
-			ds.Name, elapsed.Round(time.Millisecond), sigElapsed.Round(time.Millisecond),
-			confElapsed.Round(time.Millisecond), statsElapsed.Round(time.Millisecond),
-			umiElapsed.Round(time.Millisecond), rec.Cached)
-	}
 	return &rec, inspectTiming{
 		Name:   ds.Name,
 		Total:  elapsed,
@@ -1028,7 +1021,6 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 
 	findElapsed := time.Since(findStarted)
-	log.Printf("scan: find_dirs elapsed=%s roots=%d routes=%d", findElapsed.Round(time.Millisecond), len(roots), len(routes))
 	ScanLog(fmt.Sprintf("查找目录：%s（根目录 %d，命中 %d 个类型目录）", formatScanDuration(findElapsed), len(roots), len(routes)))
 
 	PL.Lock()
@@ -1045,7 +1037,6 @@ func RunScan(opts ScanOpts, roots []string) {
 		metas, discProbs = Discover(routes, cfg)
 	}
 	discoverElapsed := time.Since(discoverStarted)
-	log.Printf("scan: discover elapsed=%s datasets=%d problems=%d", discoverElapsed.Round(time.Millisecond), len(metas), len(discProbs))
 	ScanLog(fmt.Sprintf("识别数据集：%s（发现 %d 个会话，问题 %d 个）", formatScanDuration(discoverElapsed), len(metas), len(discProbs)))
 	if AppCtx.Err() != nil {
 		return
@@ -1106,7 +1097,6 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 	wg.Wait()
 	inspectElapsed := time.Since(inspectStarted)
-	log.Printf("scan: inspect elapsed=%s datasets=%d workers=%d", inspectElapsed.Round(time.Millisecond), len(metas), workers)
 	if AppCtx.Err() != nil {
 		return
 	}
@@ -1174,7 +1164,6 @@ func RunScan(opts ScanOpts, roots []string) {
 	saveStarted := time.Now()
 	saveErr := SaveDatasets(ordered)
 	saveElapsed := time.Since(saveStarted)
-	log.Printf("scan: save elapsed=%s records=%d", saveElapsed.Round(time.Millisecond), len(ordered))
 	ScanLog(fmt.Sprintf("保存结果：%s（写入 %d 条，整理检查 %s）",
 		formatScanDuration(saveElapsed), len(ordered), formatScanDuration(postElapsed)))
 

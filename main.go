@@ -5,7 +5,9 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -88,12 +90,14 @@ func main() {
 		time.Sleep(3 * time.Second)
 		os.Exit(1)
 	}
+	log.SetOutput(io.Discard)
 	umi.ApplyCfg()
 	umi.InstallHandlers()
 
 	srv := &http.Server{
 		Handler:           umi.NewHandler(resolveWebFS()),
 		ReadHeaderTimeout: 15 * time.Second,
+		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	umi.SetShutdownCallback(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path"
@@ -560,11 +559,8 @@ func FindSessions(root string) ([]DiscoveredSession, []string) {
 }
 
 func findSessions(root string, skipMKDeviceDirs bool) ([]DiscoveredSession, []string) {
-	started := time.Now()
 	var sessions []DiscoveredSession
 	var issues []string
-	dirsRead := 0
-	entriesRead := 0
 
 	var walk func(dir string)
 	walk = func(dir string) {
@@ -582,8 +578,6 @@ func findSessions(root string, skipMKDeviceDirs bool) ([]DiscoveredSession, []st
 				}
 				return
 			}
-			dirsRead++
-			entriesRead += len(entries)
 			sessions = append(sessions, DiscoveredSession{
 				Source:  dir,
 				Entries: entries,
@@ -594,15 +588,13 @@ func findSessions(root string, skipMKDeviceDirs bool) ([]DiscoveredSession, []st
 
 		// Parent directories only need child directories. Read them in bounded
 		// batches and avoid retaining thousands of irrelevant file entries.
-		dirs, count, err := readDirDirectories(dir, true)
+		dirs, _, err := readDirDirectories(dir, true)
 		if err != nil {
 			if AppCtx.Err() == nil {
 				issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
 			}
 			return
 		}
-		dirsRead++
-		entriesRead += count
 		for _, e := range dirs {
 			if AppCtx.Err() != nil {
 				return
@@ -619,18 +611,14 @@ func findSessions(root string, skipMKDeviceDirs bool) ([]DiscoveredSession, []st
 		}
 	}
 	walk(root)
-	log.Printf("扫描：目录发现 耗时=%s 目录数=%d 目录项数=%d 数据集数=%d 问题数=%d 根目录=%q", time.Since(started).Round(time.Millisecond), dirsRead, entriesRead, len(sessions), len(issues), root)
 	return sessions, issues
 }
 
 // FindMKMKSessions 递归发现 MK_MK 根目录下的所有梅卡采集目录。
 // 参数 root 为 MK_MK 目录或其子目录（如移动后的设备目录），返回发现的数据集切片及读取问题列表。
 func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
-	started := time.Now()
 	var sessions []DiscoveredSession
 	var issues []string
-	dirsRead := 0
-	entriesRead := 0
 
 	shouldSkip := func(name string) bool {
 		return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "$") || name == "_pipeline" || SkipDirs[strings.ToLower(name)]
@@ -644,8 +632,6 @@ func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
 			}
 			return
 		}
-		dirsRead++
-		entriesRead += len(entries)
 		sessions = append(sessions, DiscoveredSession{
 			Source:  dir,
 			Entries: entries,
@@ -664,15 +650,13 @@ func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
 			return
 		}
 		if _, isDate := isDateDirName(name); isDate {
-			dirs, count, err := readDirDirectories(dir, true)
+			dirs, _, err := readDirDirectories(dir, true)
 			if err != nil {
 				if AppCtx.Err() == nil {
 					issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
 				}
 				return
 			}
-			dirsRead++
-			entriesRead += count
 			validChild := 0
 			for _, e := range dirs {
 				if AppCtx.Err() != nil {
@@ -696,15 +680,13 @@ func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
 			return
 		}
 
-		dirs, count, err := readDirDirectories(dir, true)
+		dirs, _, err := readDirDirectories(dir, true)
 		if err != nil {
 			if AppCtx.Err() == nil {
 				issues = append(issues, fmt.Sprintf("无法读取目录 %s: %v", dir, err))
 			}
 			return
 		}
-		dirsRead++
-		entriesRead += count
 		for _, e := range dirs {
 			if AppCtx.Err() != nil {
 				return
@@ -717,7 +699,6 @@ func FindMKMKSessions(root string) ([]DiscoveredSession, []string) {
 		}
 	}
 	walk(root)
-	log.Printf("扫描：MK_MK发现 耗时=%s 目录数=%d 目录项数=%d 数据集数=%d 问题数=%d 根目录=%q", time.Since(started).Round(time.Millisecond), dirsRead, entriesRead, len(sessions), len(issues), root)
 	return sessions, issues
 }
 
