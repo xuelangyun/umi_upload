@@ -4,6 +4,7 @@ package umi
 
 import (
 	"os"
+	"runtime"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -91,4 +92,21 @@ func (d *linuxScanDirectory) modTime() (int64, error) {
 
 func (d *linuxScanDirectory) close() {
 	_ = d.file.Close()
+}
+
+// openScanFile 打开扫描期只读文件。
+func openScanFile(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+// scanWorkerCount 返回 Linux 平台扫描阶段建议的并发 worker 数。
+func scanWorkerCount(_ []string) int {
+	workers := runtime.NumCPU() * 4
+	if workers < 4 {
+		return 4
+	}
+	if workers > 32 {
+		return 32
+	}
+	return workers
 }

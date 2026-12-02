@@ -1,10 +1,11 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package umi
 
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // scanDirectory provides a portable fallback. Linux uses directory-relative
@@ -26,13 +27,34 @@ type portableScanDirectory struct {
 func openScanDirectory(path string, cached []os.DirEntry) (scanDirectory, error) {
 	entries := cached
 	if entries == nil {
-		var err error
-		entries, err = os.ReadDir(path)
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		entries, err = f.ReadDir(-1)
+		_ = f.Close()
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &portableScanDirectory{path: path, entriesList: entries}, nil
+}
+
+// openScanFile 打开扫描期只读文件。
+func openScanFile(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+// scanWorkerCount 返回当前平台扫描阶段建议的并发 worker 数。
+func scanWorkerCount(_ []string) int {
+	workers := runtime.NumCPU() * 4
+	if workers < 4 {
+		return 4
+	}
+	if workers > 32 {
+		return 32
+	}
+	return workers
 }
 
 func (d *portableScanDirectory) entries() []os.DirEntry {

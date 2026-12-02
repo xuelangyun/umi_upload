@@ -102,6 +102,8 @@ func TestRunScanRecordsTimingLogs(t *testing.T) {
 		"统计会话：",
 		"重算 1 · 缓存 0",
 		"累计细分：签名",
+		"目录遍历",
+		"分片YAML",
 		"保存结果：",
 		"写入 1 条",
 		"✔ 扫描完成：总耗时",
@@ -110,5 +112,73 @@ func TestRunScanRecordsTimingLogs(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ScanLogTail missing %q in logs:\n%s", want, joined)
 		}
+	}
+}
+
+func TestParseShardTimesFastAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	pad := strings.Repeat("# padding comment line\n", 260) // > 4096 bytes
+
+	tests := []struct {
+		name         string
+		content      string
+		wantOK       bool
+		wantHead     float64
+		wantTail     float64
+		wantFallback bool
+	}{
+		{
+			name:         "small file fast path",
+			content:      "head_time: 10.25\ntail_time: 22.75\n",
+			wantOK:       true,
+			wantHead:     10.25,
+			wantTail:     22.75,
+			wantFallback: false,
+		},
+		{
+			name:         "large file tail window hit without fallback",
+			content:      pad + "meta: ok\nhead_time: 100.5\ntail_time: 130.75\n",
+			wantOK:       true,
+			wantHead:     100.5,
+			wantTail:     130.75,
+			wantFallback: false,
+		},
+		{
+			name:         "large file head only triggers fallback",
+			content:      "head_time: 50.0\n" + pad + "tail_time: 85.25\n",
+			wantOK:       true,
+			wantHead:     50.0,
+			wantTail:     85.25,
+			wantFallback: true,
+		},
+		{
+			name:         "small file missing fields skips fallback",
+			content:      "camera: head\nother_head_time: 1.0\n",
+			wantOK:       false,
+			wantFallback: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "_")+".yaml")
+			if err := os.WriteFile(fp, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := openScanFile(fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			st, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotH, gotT, gotOK, gotFB := parseShardTimesFromFile(f, st.Size())
+			if gotOK != tt.wantOK || gotFB != tt.wantFallback || gotH != tt.wantHead || gotT != tt.wantTail {
+				t.Fatalf("got (%.2f, %.2f, ok=%v, fb=%v), want (%.2f, %.2f, ok=%v, fb=%v)",
+					gotH, gotT, gotOK, gotFB, tt.wantHead, tt.wantTail, tt.wantOK, tt.wantFallback)
+			}
+		})
 	}
 }

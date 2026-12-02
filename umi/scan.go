@@ -10,11 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,7 +42,7 @@ var (
 )
 
 func parseShardTimes(fp string) (float64, float64, bool) {
-	f, err := os.Open(fp)
+	f, err := openScanFile(fp)
 	if err != nil {
 		return 0, 0, false
 	}
@@ -51,35 +51,80 @@ func parseShardTimes(fp string) (float64, float64, bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	return parseShardTimesFromFile(f, st.Size())
+	h, t, ok, _ := parseShardTimesFromFile(f, st.Size())
+	return h, t, ok
 }
 
-// parseShardTimesFromFile uses the size already obtained during the directory
-// scan, avoiding another f.Stat() for every shard YAML file.
-func parseShardTimesFromFile(f *os.File, size int64) (float64, float64, bool) {
-	offset := size - 600
+// extractYAMLFloatField 在字节缓冲区中按行首或空白边界查找数值型 YAML 字段，避免构造正则与字符串分配。
+func extractYAMLFloatField(buf []byte, key []byte) (float64, bool) {
+	pos := 0
+	for pos < len(buf) {
+		idx := bytes.Index(buf[pos:], key)
+		if idx < 0 {
+			return 0, false
+		}
+		abs := pos + idx
+		if abs > 0 {
+			prev := buf[abs-1]
+			if prev != ' ' && prev != '\t' && prev != '\n' && prev != '\r' && prev != '\f' && prev != '\v' {
+				pos = abs + len(key)
+				continue
+			}
+		}
+		cur := abs + len(key)
+		for cur < len(buf) && (buf[cur] == ' ' || buf[cur] == '\t' || buf[cur] == '\r' || buf[cur] == '\n') {
+			cur++
+		}
+		numStart := cur
+		for cur < len(buf) && ((buf[cur] >= '0' && buf[cur] <= '9') || buf[cur] == '.') {
+			cur++
+		}
+		if cur > numStart {
+			if val, err := strconv.ParseFloat(string(buf[numStart:cur]), 64); err == nil {
+				return val, true
+			}
+		}
+		pos = abs + len(key)
+	}
+	return 0, false
+}
+
+var (
+	keyHeadTime = []byte("head_time:")
+	keyTailTime = []byte("tail_time:")
+)
+
+// parseShardTimesFromFile 使用 4KB 栈上缓冲和零正则查找读取分片起止时间，必要时再回退整文件解析。
+func parseShardTimesFromFile(f *os.File, size int64) (float64, float64, bool, bool) {
+	var buf [4096]byte
+	offset := size - int64(len(buf))
 	if offset < 0 {
 		offset = 0
 	}
-	buf := make([]byte, size-offset)
-	if _, err := f.ReadAt(buf, offset); err == nil {
-		t := string(buf)
-		hm := reHeadTime.FindStringSubmatch(t)
-		tm := reTailTime.FindStringSubmatch(t)
-		if hm != nil && tm != nil {
-			h, err1 := strconv.ParseFloat(hm[1], 64)
-			e, err2 := strconv.ParseFloat(tm[1], 64)
-			if err1 == nil && err2 == nil {
-				return h, e, true
+	n := int(size - offset)
+	if n > 0 {
+		if readN, err := f.ReadAt(buf[:n], offset); err == nil || (err == io.EOF && readN > 0) {
+			window := buf[:readN]
+			if h, ok1 := extractYAMLFloatField(window, keyHeadTime); ok1 {
+				if e, ok2 := extractYAMLFloatField(window, keyTailTime); ok2 {
+					return h, e, true, false
+				}
+			}
+			// 若整文件已在 4KB 窗口内且未包含 UTF-16 空字节，无需再做二次全量读取。
+			if offset == 0 && bytes.IndexByte(window, 0) < 0 {
+				return 0, 0, false, false
 			}
 		}
+	} else {
+		return 0, 0, false, false
 	}
+
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	raw, err := io.ReadAll(f)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	full := DecodeTextBytes(raw)
 	hm := reHeadTime.FindStringSubmatch(full)
@@ -88,10 +133,10 @@ func parseShardTimesFromFile(f *os.File, size int64) (float64, float64, bool) {
 		h, err1 := strconv.ParseFloat(hm[1], 64)
 		e, err2 := strconv.ParseFloat(tm[1], 64)
 		if err1 == nil && err2 == nil {
-			return h, e, true
+			return h, e, true, true
 		}
 	}
-	return 0, 0, false
+	return 0, 0, false, true
 }
 
 // SessionSig computes a lightweight directory signature: root_mtime_ns:subdir_count:newest_subdir_mtime_ns.
@@ -134,13 +179,32 @@ type SessionStats struct {
 	End      string
 }
 
+// statsTiming 记录单个会话统计期间的目录遍历与分片 YAML 解析耗时和数量。
+type statsTiming struct {
+	DirWalk       time.Duration
+	ShardYAML     time.Duration
+	DirCount      int
+	FileCount     int
+	ShardFiles    int
+	ShardFallback int
+}
+
 func Stats(src, name string, shards bool) SessionStats {
-	return statsWithEntries(src, name, shards, nil)
+	st, _ := statsWithTiming(src, name, shards, nil)
+	return st
 }
 
 // statsWithEntries accepts the root listing discovered by FindSessions.
 // Nested directories are read once as they are traversed.
 func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) SessionStats {
+	st, _ := statsWithTiming(src, name, shards, rootEntries)
+	return st
+}
+
+// statsWithTiming 按文件系统正序遍历会话目录并拆分统计目录遍历与分片 YAML 解析开销。
+func statsWithTiming(src, name string, shards bool, rootEntries []os.DirEntry) (SessionStats, statsTiming) {
+	started := time.Now()
+	var detail statsTiming
 	var totalSize int64
 	slices := 0
 	var minHead, maxTail float64
@@ -154,10 +218,11 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 	}
 	stack := []stackItem{{dir: src, depth: 0, entries: rootEntries}}
 	shardPre := name + "_"
+	var subDirs []string
 
 	for len(stack) > 0 {
 		if AppCtx.Err() != nil {
-			return SessionStats{}
+			return SessionStats{}, statsTiming{}
 		}
 		cur := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -166,6 +231,8 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 		if err != nil {
 			continue
 		}
+		detail.DirCount++
+		subDirs = subDirs[:0]
 
 		cancelled := false
 		for _, e := range dir.entries() {
@@ -176,7 +243,7 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 			en := e.Name()
 			if e.IsDir() {
 				if en != "_pipeline" {
-					stack = append(stack, stackItem{dir: filepath.Join(cur.dir, en), depth: cur.depth + 1})
+					subDirs = append(subDirs, filepath.Join(cur.dir, en))
 				}
 				continue
 			}
@@ -192,12 +259,18 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 			if err != nil {
 				continue
 			}
+			detail.FileCount++
 			totalSize += size
 			if shards && cur.depth == 1 && strings.HasSuffix(en, ".yaml") && strings.HasPrefix(en, shardPre) {
 				slices++
+				detail.ShardFiles++
+				yamlStarted := time.Now()
 				if file, openErr := dir.openEntry(e); openErr == nil {
-					h, t, ok := parseShardTimesFromFile(file, size)
+					h, t, ok, fb := parseShardTimesFromFile(file, size)
 					_ = file.Close()
+					if fb {
+						detail.ShardFallback++
+					}
 					if ok {
 						if !hasHead || h < minHead {
 							minHead = h
@@ -211,14 +284,23 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 						}
 					}
 				}
+				detail.ShardYAML += time.Since(yamlStarted)
 			}
 		}
 		dir.close()
 		if cancelled {
-			return SessionStats{}
+			return SessionStats{}, statsTiming{}
+		}
+		// 逆序压栈，使下一轮按枚举正序弹出，贴合 SSD 顺序扫描局部性。
+		for i := len(subDirs) - 1; i >= 0; i-- {
+			stack = append(stack, stackItem{dir: subDirs[i], depth: cur.depth + 1})
 		}
 	}
 
+	totalElapsed := time.Since(started)
+	if totalElapsed > detail.ShardYAML {
+		detail.DirWalk = totalElapsed - detail.ShardYAML
+	}
 	var startStr, endStr string
 	if hasHead {
 		startStr = FmtTS(minHead)
@@ -230,7 +312,21 @@ func statsWithEntries(src, name string, shards bool, rootEntries []os.DirEntry) 
 		Duration: math.Round(dur*100) / 100,
 		Start:    startStr,
 		End:      endStr,
+	}, detail
+}
+
+// readScanText 使用扫描期顺序预读标志读取文本配置文件并解码编码。
+func readScanText(path string) (string, error) {
+	f, err := openScanFile(path)
+	if err != nil {
+		return "", err
 	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	return DecodeTextBytes(raw), nil
 }
 
 func ReadConf(src, fmtName string) map[string]any {
@@ -239,7 +335,7 @@ func ReadConf(src, fmtName string) map[string]any {
 		return map[string]any{}
 	}
 	p := filepath.Join(src, filepath.FromSlash(spec.Conf))
-	txt, err := ReadText(p)
+	txt, err := readScanText(p)
 	if err != nil {
 		return map[string]any{}
 	}
@@ -562,15 +658,21 @@ func relID(rel string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// inspectTiming 记录单个会话统计阶段的子项耗时明细。
+// inspectTiming 记录单个会话统计阶段的子项耗时与扫描量明细。
 type inspectTiming struct {
-	Name   string
-	Total  time.Duration
-	Sig    time.Duration
-	Conf   time.Duration
-	Stats  time.Duration
-	UMI    time.Duration
-	Cached bool
+	Name          string
+	Total         time.Duration
+	Sig           time.Duration
+	Conf          time.Duration
+	Stats         time.Duration
+	DirWalk       time.Duration
+	ShardYAML     time.Duration
+	UMI           time.Duration
+	DirCount      int
+	FileCount     int
+	ShardFiles    int
+	ShardFallback int
+	Cached        bool
 }
 
 // Inspect builds a DatasetRecord from a discovered DatasetMeta, reusing cached stats when SessionSig matches.
@@ -605,13 +707,15 @@ func inspectWithTiming(ds *DatasetMeta, prev *DatasetRecord, pad bool) (*Dataset
 	var rec DatasetRecord
 	confElapsed := time.Duration(0)
 	statsElapsed := time.Duration(0)
+	var stDetail statsTiming
 	umiElapsed := time.Duration(0)
 	if prev != nil && sig != "" && prev.Sig == sig {
 		rec = *prev
 		rec.Cached = true
 	} else if ds.Type == "MK_MK" {
 		statsStarted := time.Now()
-		st := statsWithEntries(src, ds.Name, false, rootEntries)
+		var st SessionStats
+		st, stDetail = statsWithTiming(src, ds.Name, false, rootEntries)
 		statsElapsed = time.Since(statsStarted)
 		if AppCtx.Err() != nil {
 			return nil, inspectTiming{}
@@ -641,7 +745,8 @@ func inspectWithTiming(ds *DatasetMeta, prev *DatasetRecord, pad bool) (*Dataset
 			return nil, inspectTiming{}
 		}
 		statsStarted := time.Now()
-		st := statsWithEntries(src, ds.Name, fmtName == "isuit", rootEntries)
+		var st SessionStats
+		st, stDetail = statsWithTiming(src, ds.Name, fmtName == "isuit", rootEntries)
 		statsElapsed = time.Since(statsStarted)
 		if AppCtx.Err() != nil {
 			return nil, inspectTiming{}
@@ -766,13 +871,19 @@ func inspectWithTiming(ds *DatasetMeta, prev *DatasetRecord, pad bool) (*Dataset
 
 	elapsed := time.Since(inspectStarted)
 	return &rec, inspectTiming{
-		Name:   ds.Name,
-		Total:  elapsed,
-		Sig:    sigElapsed,
-		Conf:   confElapsed,
-		Stats:  statsElapsed,
-		UMI:    umiElapsed,
-		Cached: rec.Cached,
+		Name:          ds.Name,
+		Total:         elapsed,
+		Sig:           sigElapsed,
+		Conf:          confElapsed,
+		Stats:         statsElapsed,
+		DirWalk:       stDetail.DirWalk,
+		ShardYAML:     stDetail.ShardYAML,
+		UMI:           umiElapsed,
+		DirCount:      stDetail.DirCount,
+		FileCount:     stDetail.FileCount,
+		ShardFiles:    stDetail.ShardFiles,
+		ShardFallback: stDetail.ShardFallback,
+		Cached:        rec.Cached,
 	}
 }
 
@@ -1054,46 +1165,40 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 	PL.Unlock()
 
-	workers := runtime.NumCPU() * 4
-	if workers < 4 {
-		workers = 4
-	}
-	if workers > 32 {
-		workers = 32
-	}
+	sort.Slice(metas, func(i, j int) bool {
+		return metas[i].Source < metas[j].Source
+	})
+	workers := scanWorkerCount(roots)
 	recs := make([]*DatasetRecord, len(metas))
 	timings := make([]inspectTiming, len(metas))
 	inspectStarted := time.Now()
-	sem := make(chan struct{}, workers)
+	poolSize := workers
+	if len(metas) < poolSize {
+		poolSize = len(metas)
+	}
+	var nextIdx atomic.Int64
 	var wg sync.WaitGroup
-	for idx, m := range metas {
-		if AppCtx.Err() != nil {
-			break
-		}
-		acquired := false
-		select {
-		case sem <- struct{}{}:
-			acquired = true
-		case <-AppCtx.Done():
-		}
-		if !acquired {
-			break
-		}
-		if err := AppCtx.Err(); err != nil {
-			<-sem
-			break
-		}
+	for w := 0; w < poolSize; w++ {
 		wg.Add(1)
-		go func(i int, meta *DatasetMeta) {
+		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			r, timing := inspectWithTiming(meta, prevBySrc[meta.Source], opts.Pad)
-			recs[i] = r
-			timings[i] = timing
-			PL.Lock()
-			Scan.Done++
-			PL.Unlock()
-		}(idx, m)
+			for {
+				if AppCtx.Err() != nil {
+					return
+				}
+				i := int(nextIdx.Add(1) - 1)
+				if i >= len(metas) {
+					return
+				}
+				meta := metas[i]
+				r, timing := inspectWithTiming(meta, prevBySrc[meta.Source], opts.Pad)
+				recs[i] = r
+				timings[i] = timing
+				PL.Lock()
+				Scan.Done++
+				PL.Unlock()
+			}
+		}()
 	}
 	wg.Wait()
 	inspectElapsed := time.Since(inspectStarted)
@@ -1102,13 +1207,19 @@ func RunScan(opts ScanOpts, roots []string) {
 	}
 
 	cached := 0
-	var sigTotal, confTotal, statsTotal, umiTotal time.Duration
+	var sigTotal, confTotal, dirWalkTotal, shardYAMLTotal, umiTotal time.Duration
+	var dirCountTotal, fileCountTotal, shardFilesTotal, shardFallbackTotal int
 	var slowTimings []inspectTiming
 	for idx, r := range recs {
 		timing := timings[idx]
 		sigTotal += timing.Sig
 		confTotal += timing.Conf
-		statsTotal += timing.Stats
+		dirWalkTotal += timing.DirWalk
+		shardYAMLTotal += timing.ShardYAML
+		dirCountTotal += timing.DirCount
+		fileCountTotal += timing.FileCount
+		shardFilesTotal += timing.ShardFiles
+		shardFallbackTotal += timing.ShardFallback
 		umiTotal += timing.UMI
 		if timing.Total >= 100*time.Millisecond {
 			slowTimings = append(slowTimings, timing)
@@ -1119,9 +1230,12 @@ func RunScan(opts ScanOpts, roots []string) {
 		}
 	}
 	freshScanned := len(recs) - cached
-	ScanLog(fmt.Sprintf("统计会话：%s（共 %d 个：重算 %d · 缓存 %d，并发 %d；累计细分：签名 %s / 配置 %s / 统计 %s / UMI时长 %s）",
+	ScanLog(fmt.Sprintf("统计会话：%s（共 %d 个：重算 %d · 缓存 %d，并发 %d；累计细分：签名 %s / 配置 %s / 目录遍历 %s（%d目录·%d文件） / 分片YAML %s（%d个·回退%d） / UMI时长 %s）",
 		formatScanDuration(inspectElapsed), len(metas), freshScanned, cached, workers,
-		formatScanDuration(sigTotal), formatScanDuration(confTotal), formatScanDuration(statsTotal), formatScanDuration(umiTotal)))
+		formatScanDuration(sigTotal), formatScanDuration(confTotal),
+		formatScanDuration(dirWalkTotal), dirCountTotal, fileCountTotal,
+		formatScanDuration(shardYAMLTotal), shardFilesTotal, shardFallbackTotal,
+		formatScanDuration(umiTotal)))
 	if len(slowTimings) > 0 {
 		sort.Slice(slowTimings, func(i, j int) bool {
 			return slowTimings[i].Total > slowTimings[j].Total
@@ -1132,8 +1246,8 @@ func RunScan(opts ScanOpts, roots []string) {
 		}
 		var topParts []string
 		for _, item := range slowTimings[:limit] {
-			topParts = append(topParts, fmt.Sprintf("%s %s（统计 %s/UMI %s）",
-				item.Name, formatScanDuration(item.Total), formatScanDuration(item.Stats), formatScanDuration(item.UMI)))
+			topParts = append(topParts, fmt.Sprintf("%s %s（目录 %s/YAML %s/UMI %s）",
+				item.Name, formatScanDuration(item.Total), formatScanDuration(item.DirWalk), formatScanDuration(item.ShardYAML), formatScanDuration(item.UMI)))
 		}
 		ScanLog(fmt.Sprintf("慢会话 Top%d（共 %d 个 ≥100ms）：%s", limit, len(slowTimings), strings.Join(topParts, "；")))
 	}
