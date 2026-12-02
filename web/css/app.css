@@ -30,7 +30,7 @@ input:focus,select:focus,button:focus-visible{outline:2px solid color-mix(in srg
 .btn.danger:hover:not(:disabled){border-color:var(--bad);background:var(--bads);color:var(--bad)}
 .btn.warn{color:var(--wn);border-color:var(--wn);background:var(--wns)}.btn.small{height:26px;padding:0 8px}
 .btn.icon svg{flex:none}
-select.narrow,.narrow{width:62px}.w58{width:54px}
+select.narrow,.narrow{width:62px}
 .check{display:inline-flex;align-items:center;gap:5px;color:var(--mu);font-size:12px;cursor:pointer}.check input{width:15px;height:15px;padding:0;margin:0}
 .seg{display:inline-flex;border:1px solid var(--ln);border-radius:var(--r);overflow:hidden;height:var(--h);background:var(--sf)}
 .seg button{border:0;border-radius:0;height:100%;background:transparent;cursor:pointer;padding:0 11px;white-space:nowrap}.seg button.on{background:var(--ac);color:#fff;font-weight:600}
@@ -43,10 +43,11 @@ select.narrow,.narrow{width:62px}.w58{width:54px}
 .notice{margin:8px 18px 0;padding:8px 12px;border:1px solid var(--wn);background:var(--wns);color:var(--wn);border-radius:var(--r);display:flex;gap:10px;align-items:center;flex:none}
 
 /* ---- 数据源 | 进度 ---- */
-.top{display:grid;grid-template-columns:minmax(380px,34%) 1fr;gap:12px;padding:12px 18px 8px;flex:none}@media(max-width:900px){.top{grid-template-columns:1fr}}
+.top{display:grid;grid-template-columns:minmax(300px,36%) minmax(0,1fr);gap:12px;padding:10px 18px 8px;flex:none}
 .card{background:var(--sf);border:1px solid var(--ln);border-radius:var(--r);box-shadow:var(--sh);padding:10px 14px;min-width:0}
 .card-h{display:flex;align-items:center;gap:8px;margin-bottom:6px}
 .src{display:flex;flex-direction:column;gap:8px}.src .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.top>.src{padding:8px 12px;gap:6px}.top>.src .card-h{margin-bottom:0;flex-wrap:wrap}.top>.src .bk{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;overflow-y:auto;min-height:26px;max-height:56px;flex:1}
 .chip{display:inline-flex;align-items:center;gap:2px;height:24px;border:1px solid var(--ln);border-radius:12px;padding:0 3px 0 10px;background:var(--s2);white-space:nowrap;font-size:12px}
 .chip i{cursor:pointer;color:var(--mu);font-style:normal;padding:0 6px;border-radius:10px}.chip i:hover{color:var(--bad);background:var(--bads)}
@@ -92,7 +93,6 @@ td input[type=checkbox],th input[type=checkbox]{width:15px;height:15px;padding:0
 .tag::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .tag.ok{background:var(--acs);color:var(--ok)}.tag.bad{background:var(--bads);color:var(--bad)}.tag.wn{background:var(--wns);color:var(--wn)}.tag.plain::before{display:none}
 td.room{cursor:pointer;font:12px var(--mono)}td.room:hover{text-decoration:underline;color:var(--ac)}td.rm-bad{color:var(--wn);font-weight:700;background:var(--wns)}td.rm-diff{color:var(--info);font-weight:600;background:var(--infos)}
-.muted.ov{color:var(--wn);font-weight:600}
 .gbody{max-height:62vh;overflow:auto;margin-top:8px}.gbody h4{margin:14px 0 6px;font-size:13px}.gbody table{border:1px solid var(--ln);border-radius:var(--r)}.gbody th{cursor:default;position:static}.gbody tfoot td{font-weight:700;background:var(--s2)}
 .dlg.xl{width:min(1100px,96vw)}.mres{margin-top:8px;font-size:12px}.e-text{color:var(--bad)}
 .empty{padding:36px;text-align:center;color:var(--mu)}
@@ -234,6 +234,42 @@ button,.btn{font-weight:500}
 .metric b{font-size:14px;line-height:32px}
 .bar{height:9px;border-radius:6px}
 .status-line{height:19px;line-height:19px}
+
+/* 顶部「数据源」与「上传进度」紧凑双行模式（约 70px） */
+.top{padding-block:8px 6px;gap:10px}
+.top>.src{padding-block:6px;padding-inline:12px;gap:5px;justify-content:center}
+.top>.src .card-h{margin-block-end:0;gap:6px;flex-wrap:nowrap;min-inline-size:0}
+.top>.src .card-h b,.top>.src .card-h .muted,.top>.src .card-h .btn{flex:none}
+.top>.src .card-h .btn.small{height:24px;min-height:24px;padding-inline:8px;font-size:12px}
+.top>.src .bk{display:inline-flex;align-items:center;gap:4px;margin:0;flex-wrap:nowrap;min-inline-size:0;overflow:hidden}
+.top>.src .bk .tag{height:19px;padding-inline:6px;font-size:11px;white-space:nowrap;flex:none}
+.top>.src .chips{flex-wrap:nowrap;align-items:center;gap:5px;overflow-x:auto;overflow-y:hidden;block-size:24px;min-block-size:24px;max-block-size:24px;flex:none;overscroll-behavior-inline:contain;scrollbar-width:thin}
+.top>.src .chip{height:22px;border-radius:11px;padding:0 2px 0 8px;font-size:11.5px;flex:none}
+.top>.pp{flex-direction:row;flex-wrap:wrap;align-items:center;padding-block:5px;padding-inline:12px;gap:10px;container-type:inline-size}
+.top>.pp .pp-main{flex:1 1 0;min-inline-size:0;display:flex;flex-direction:column;gap:3px}
+.top>.pp .pp-actions{display:flex;align-items:center;gap:6px;flex:none;padding-inline-start:10px;border-inline-start:1px solid var(--ln)}
+.top>.pp .pp-actions .btn{height:26px;min-block-size:26px;padding-inline:8px;gap:4px;font-size:12px}
+.top>.pp .pp-head{gap:clamp(10px,1.4vw,18px);align-items:center}
+.top>.pp .pp-head>div:first-child{grid-template-rows:14px 20px;min-inline-size:76px}
+.top>.pp #ptitle{font-size:11.5px;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top>.pp .pct{font-size:20px;line-height:20px;min-inline-size:76px}
+.top>.pp .metrics{gap:clamp(6px,1vw,12px)}
+.top>.pp .metric{grid-template-rows:14px 20px}
+.top>.pp .metric small{font-size:10.5px;line-height:14px}
+.top>.pp .metric b{font-size:13px;line-height:20px}
+.top>.pp .bar{height:5px;border-radius:3px}
+.top>.pp .status-line{height:15px;line-height:15px;font-size:11.5px}
+/* 容器窄于 560px 时进度指标改为 2×2 排列，窄于 420px 时按钮条换到下方居中并排 */
+@container (max-width:560px){
+  .pp-head{grid-template-columns:minmax(0,1fr);gap:4px}
+  .pp-head>div:first-child{display:flex;align-items:center;justify-content:space-between;min-inline-size:0}
+  .pct{min-inline-size:0;font-size:19px}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px}
+}
+@container (max-width:420px){
+  .pp-main{flex:1 0 100%}
+  .pp-actions{flex:1 0 100%;padding-inline-start:0;padding-block-start:5px;border-inline-start:0;border-block-start:1px solid var(--ln);justify-content:flex-end}
+}
 .toolbar{gap:9px;padding-top:9px;padding-bottom:7px;flex-wrap:wrap}
 .tabs{border-radius:11px;padding:3px}
 .tabs button{height:30px}
@@ -283,8 +319,8 @@ button,select,.btn{touch-action:manipulation}
   .table-wrap{margin-inline:20px}
   .logbox{margin-inline:20px}
 }
-@media(max-width:1200px) and (min-width:901px){
-  .top{grid-template-columns:minmax(280px,.78fr) minmax(0,1.4fr);gap:9px}
+@media(max-width:1200px) and (min-width:641px){
+  .top{grid-template-columns:minmax(240px,.82fr) minmax(0,1.4fr);gap:9px}
   .top>.pp{padding:7px 10px}
   .top>.pp .pp-head{gap:9px}
   .top>.pp .metrics{gap:7px}
@@ -298,9 +334,10 @@ button,select,.btn{touch-action:manipulation}
   body{overflow:auto;height:auto;min-height:100dvh}
   .appbar{flex-wrap:wrap;padding:10px 14px;gap:8px 14px}
   .ctls{width:100%;justify-content:flex-start;gap:8px}
-  .top{grid-template-columns:minmax(0,1fr);grid-template-rows:auto;gap:9px;padding:10px 14px 7px}
+  .top{grid-template-columns:minmax(220px,.85fr) minmax(0,1.35fr);grid-template-rows:auto;gap:9px;padding:10px 14px 7px}
   .top>.src{grid-row:auto}
-  .top>.pp{padding:11px 13px;gap:8px}
+  .top>.src .bk{flex-shrink:1}
+  .top>.pp{padding:6px 10px;gap:4px}
   .top>.bandwidth-card{margin:0;padding:9px 12px;gap:10px}
   .top>.bandwidth-card .bandwidth-title{min-width:150px}
   .top>.bandwidth-card .bandwidth-reason{display:block}
@@ -319,11 +356,8 @@ button,select,.btn{touch-action:manipulation}
   .ctls{gap:6px}
   .ctls .vsep{display:none}
   .ctls .btn{padding-inline:9px}
-  .top{padding-inline:12px}
-  .src .card-h{flex-wrap:wrap}
-  .src .row{gap:7px}
-  .src .row .grow{display:none}
-  .src .row .check{margin-left:2px}
+  .top{grid-template-columns:minmax(0,1fr);padding-inline:12px}
+  .top>.src .card-h{flex-wrap:wrap}
   .top>.pp .pp-head{grid-template-columns:minmax(0,1fr);gap:8px}
   .top>.pp .pp-head>div:first-child{grid-template-columns:auto 1fr;grid-template-rows:auto;align-items:center;gap:10px}
   .top>.pp #ptitle{min-width:0}
@@ -365,7 +399,6 @@ button,select,.btn{touch-action:manipulation}
   .top>.pp .metric small{font-size:10.5px}
   .toolbar>.tabs button{padding-inline:9px}
   .toolbar>.fmtseg button{padding-inline:8px}
-  .src .row .btn{padding-inline:8px}
   .pager #pgi{min-width:72px}
 }
 @media(prefers-reduced-motion:reduce){
@@ -391,24 +424,15 @@ button,select,.btn{touch-action:manipulation}
 
 /* Tablet-width dashboard: keep existing progress labels readable instead of
    forcing four narrow metric columns beside the percentage. */
-@media(max-width:1100px) and (min-width:901px){
-  .top>.pp .pp-head{grid-template-columns:minmax(0,1fr);gap:7px}
+@media(max-width:1100px) and (min-width:641px){
+  .top>.pp .pp-head{grid-template-columns:minmax(0,1fr);gap:4px}
   .top>.pp .pp-head>div:first-child{display:flex;align-items:center;justify-content:space-between;min-width:0}
   .top>.pp #ptitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .top>.pp .pct{min-width:0;font-size:25px;line-height:30px}
-  .top>.pp .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px}
-  .top>.pp .metric{grid-template-rows:18px 27px}
-  .top>.pp .metric b{line-height:27px}
+  .top>.pp .pct{min-width:0;font-size:19px;line-height:20px}
+  .top>.pp .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 12px}
+  .top>.pp .metric{grid-template-rows:14px 20px}
+  .top>.pp .metric b{line-height:20px}
   .top>.bandwidth-card .bandwidth-metrics{flex-wrap:wrap}
-}
-@media(max-width:760px) and (min-width:641px){
-  .top>.pp .pp-head{grid-template-columns:minmax(0,1fr);gap:8px}
-  .top>.pp .pp-head>div:first-child{display:flex;align-items:center;justify-content:space-between;min-width:0}
-  .top>.pp #ptitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .top>.pp .pct{min-width:0;font-size:26px;line-height:30px}
-  .top>.pp .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 16px}
-  .top>.pp .metric{grid-template-rows:18px 28px}
-  .top>.pp .metric b{font-size:13.5px;line-height:28px}
 }
 
 

@@ -1253,10 +1253,15 @@ func NewHandler(webFS fs.FS) http.Handler {
 		StartMu.Unlock()
 		NotifySSE()
 
+		// 未显式传 full 时默认执行完整扫描
+		full := true
+		if rawFull, ok := body["full"]; ok {
+			full = truthy(rawFull)
+		}
 		opts := ScanOpts{
 			City: strOr(body["city"], ""),
 			Room: strOr(body["room"], ""),
-			Full: truthy(body["full"]),
+			Full: full,
 			Pad:  truthy(body["pad"]),
 		}
 		go func() {

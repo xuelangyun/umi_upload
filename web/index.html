@@ -23,53 +23,34 @@
 </script>
 </head>
 <body>
-<!-- 页面结构（自上而下）：应用栏 → 中断提示 → [数据源 | 进度] → 工具栏(页签+操作) → 过滤条 → 汇总/分页 → 表格 → 日志。
+<!-- 页面结构（自上而下）：中断提示 → [数据源 | 进度+系统操作] → 工具栏(页签+操作) → 过滤条 → 汇总/分页 → 表格 → 日志。
      交互统一用 data-act / data-change 属性，处理函数在 js/main.js 的 ACT 表里。样式变量在 css/app.css 顶部。 -->
-
-<header class="appbar">
-  <div class="brand">
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="2" y="3" width="20" height="6" rx="2" fill="currentColor" opacity=".9"/><rect x="2" y="11" width="14" height="4" rx="2" fill="currentColor" opacity=".55"/><rect x="2" y="17" width="9" height="4" rx="2" fill="currentColor" opacity=".3"/></svg>
-    <span>UMI <b>数据中心</b></span>
-  </div>
-  <span class="grow"></span>
-  <div class="ctls">
-    <div class="ctl" title="基于阿里云 OSS Go SDK 流水线上传：整会话连续上传、自适应分片与并发调优，无文件夹间空档，带宽利用最高"><label>顺序</label>
-      <div class="seg" role="group" aria-label="上传顺序"><button class="on" data-act="cfg" data-k="order" data-v="pipeline">流水线</button></div></div>
-    <span class="vsep"></span>
-    <a class="btn icon" href="/api/export" download interestfor="tip-export"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>导出</a>
-    <button class="btn icon" data-act="openConfig" interestfor="tip-config"><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>配置</button>
-    <button class="btn icon danger" data-act="shutdown" interestfor="tip-shutdown"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v9M6.4 6.4a8 8 0 1011.2 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>退出</button>
-  </div>
-</header>
 
 <div id="notice" class="notice" hidden></div>
 
 <section class="top">
   <div class="card src">
-    <div class="card-h"><b>数据源</b><span class="muted" id="sinfo"></span><span class="muted" id="prtp"></span><span class="grow"></span><button class="btn small warn" id="probBtn" data-act="openProblems" hidden></button></div>
+    <div class="card-h"><span class="muted" id="sinfo"></span><div class="bk" id="bkInfo" title="两种数据格式各自上传到的桶（目录名决定格式，格式决定桶）。在「配置」里修改"></div><span class="grow"></span><button class="btn small warn" id="probBtn" data-act="openProblems" hidden></button><button class="btn small" id="addBtn" data-act="openBrowse">＋ 添加目录</button><button class="btn primary small" id="scanBtn" data-act="scan">扫描</button></div>
     <div class="chips" id="roots"></div>
-    <div class="bk" id="bkInfo" title="两种数据格式各自上传到的桶（目录名决定格式，格式决定桶）。在「配置」里修改"></div>
-    <div class="row">
-      <button class="btn" id="addBtn" data-act="openBrowse">＋ 添加目录</button>
-      <input id="city" aria-label="城市缩写" class="w58" placeholder="城市" title="可选：城市缩写，如 xz（自动大写）。城市和房间都填才会覆盖本地目录里的 PRT；都留空 = OSS 路径跟随本地文件夹名" data-input="prt">
-      <input id="room" aria-label="房间号" class="w58" placeholder="房间" title="可选：房间号，如 001。都留空 = OSS 路径跟随本地文件夹名（改名后重新扫描即生效）" data-input="prt">
-      <span class="grow"></span>
-      <label class="check" title="忽略缓存，重新统计每个会话。默认只重新统计有变化的会话，重复扫描很快"><input type="checkbox" id="fullscan"> 完整</label>
-      <label class="check" title="OSS 路径里的房间号补零成 3 位（PRT_WX_room2 → PRT_WX_room002），不改动本地文件夹"><input type="checkbox" id="padroom"> 补零</label>
-      <button class="btn primary" id="scanBtn" data-act="scan">扫描</button>
-    </div>
   </div>
 
   <div class="card pp" id="pp">
-    <div class="pp-head"><div><div class="muted" id="ptitle">空闲</div><div class="pct" id="pct">—</div></div>
-      <div class="metrics">
-        <div class="metric" id="spdMetric"><small>上传速度<span id="spdPart" class="spd-part"></span></small><b id="spd">—</b></div>
-        <div class="metric"><small>进行中 已传 / 总量</small><b id="sent">—</b></div>
-        <div class="metric"><small>文件夹 · 文件</small><b id="fil">—</b></div>
-        <div class="metric"><small>用时 / 剩余</small><b id="eta">—</b></div>
-      </div></div>
-    <div class="bar"><i id="bar1"></i></div>
-    <div class="status-line" id="pl">空闲：勾选数据后点击「上传选中」</div>
+    <div class="pp-main">
+      <div class="pp-head"><div><div class="muted" id="ptitle">空闲</div><div class="pct" id="pct">—</div></div>
+        <div class="metrics">
+          <div class="metric" id="spdMetric"><small>上传速度<span id="spdPart" class="spd-part"></span></small><b id="spd">—</b></div>
+          <div class="metric"><small>进行中 已传 / 总量</small><b id="sent">—</b></div>
+          <div class="metric"><small>文件夹 · 文件</small><b id="fil">—</b></div>
+          <div class="metric"><small>用时 / 剩余</small><b id="eta">—</b></div>
+        </div></div>
+      <div class="bar"><i id="bar1"></i></div>
+      <div class="status-line" id="pl">空闲：勾选数据后点击「上传选中」</div>
+    </div>
+    <div class="pp-actions" role="toolbar" aria-label="系统操作">
+      <a class="btn icon" href="/api/export" download interestfor="tip-export"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>导出</a>
+      <button type="button" class="btn icon" data-act="openConfig" interestfor="tip-config"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>配置</button>
+      <button type="button" class="btn icon danger" data-act="shutdown" interestfor="tip-shutdown"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 3v9M6.4 6.4a8 8 0 1011.2 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>退出</button>
+    </div>
   </div>
 </section>
 

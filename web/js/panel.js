@@ -28,13 +28,6 @@ function renderRoots(roots) {
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
-/* 城市+房间 → 上传路径里的 PRT 目录预览 */
-function prt() {
-  const c = ($('city').value || '').toUpperCase().replace(/[^A-Z]/g, ''), r = ($('room').value || '').replace(/\D/g, '');
-  const e = $('prtp'); e.classList.toggle('ov', !!(c && r));
-  e.textContent = c && r ? '覆盖本地 → PRT_' + c + '_room' + r : '按本地目录名';
-}
-
 /* 扫描中的按钮/提示状态（防重复点击） */
 function setScanUi(sc, nRoots) {
   const running = !!sc.running;

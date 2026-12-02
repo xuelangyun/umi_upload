@@ -56,7 +56,6 @@ $('mlBody')?.addEventListener('scroll', e => {
   }
 });
 $('ml')?.addEventListener('close', releaseFullLog);
-document.querySelectorAll('[data-input=prt]').forEach(e => e.addEventListener('input', prt));
 
 /* ---- 主流程 ---- */
 function tab(n) {
@@ -67,10 +66,11 @@ function tab(n) {
   setStatusOptions(); fillOptions(); query();            // 沿用已暂存的筛选值，不清空表格，避免抖动
 }
 
+/** 触发数据源目录扫描（默认执行完整扫描，忽略缓存） */
 async function scan() {
   if (S.scanning) return;                                // 防重复点击（服务端也有保护）
   S.scanning = true; setScanUi({running: true, stage: '提交', done: 0, total: 0, elapsed: 0}, 0);
-  const r = await api('/api/scan', {city: $('city').value, room: $('room').value, full: $('fullscan').checked, pad: $('padroom').checked});
+  const r = await api('/api/scan', {full: true});
   if (r.ok) clearSelection();
   poll();
 }
@@ -367,5 +367,4 @@ function connectEvents() {
   };
 }
 
-prt();
 poll().catch(() => {}).finally(connectEvents);

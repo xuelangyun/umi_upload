@@ -95,12 +95,25 @@ test("dashboard and configuration controls have programmatic accessible names", 
     ["c_net_wait", "断网自动等待（分钟，0 = 不等待）"],
   ];
 
-  for (const id of ["c_ds_jobs", "c_jobs", "c_parallel", "c_wan", "c_target_mbps", "c_auto_tune", "c_max_jobs", "c_max_parallel", "bandwidthCard"]) {
+  for (const id of ["c_ds_jobs", "c_jobs", "c_parallel", "c_wan", "c_target_mbps", "c_auto_tune", "c_max_jobs", "c_max_parallel", "bandwidthCard", "city", "room", "prtp", "fullscan", "padroom"]) {
     assert.ok(!html.includes(`id="${id}"`), `Removed control still present: ${id}`);
   }
-  assert.ok(html.includes('data-k="order" data-v="pipeline"'));
+  assert.ok(!html.includes('<header class="appbar">'));
+  assert.ok(!html.includes('data-k="order"'));
+  assert.ok(!html.includes('<b>数据源</b>'));
   assert.ok(!html.includes('data-v="folder"'));
   assert.ok(!html.includes('data-v="slice"'));
+
+  const mainCode = fs.readFileSync(path.resolve(__dirname, "..", "web/js/main.js"), "utf8");
+  const panelCode = fs.readFileSync(path.resolve(__dirname, "..", "web/js/panel.js"), "utf8");
+  const cssCode = fs.readFileSync(path.resolve(__dirname, "..", "web/css/app.css"), "utf8");
+  assert.ok(mainCode.includes("api('/api/scan', {full: true})"));
+  assert.ok(!mainCode.includes("fullscan") && !mainCode.includes("padroom") && !mainCode.includes("prt("));
+  assert.ok(!panelCode.includes("function prt("));
+  assert.match(html, /<div class="card-h">[\s\S]*id="bkInfo"[\s\S]*<\/div>\s*<div class="chips" id="roots"><\/div>/);
+  assert.match(html, /<div class="card pp" id="pp">[\s\S]*<div class="pp-actions" role="toolbar" aria-label="系统操作">[\s\S]*href="\/api\/export"[\s\S]*data-act="openConfig"[\s\S]*data-act="shutdown"/);
+  assert.ok(cssCode.includes("container-type:inline-size"));
+  assert.ok(cssCode.includes("@container (max-width:560px)"));
 
   for (const [id, label] of labeledControls) {
     assert.match(html, new RegExp(`<label\\s+for="${id}">${label}<\\/label>`));
@@ -108,8 +121,6 @@ test("dashboard and configuration controls have programmatic accessible names", 
   }
 
   const ariaLabeledControls = [
-    ["input", "city", "城市缩写"],
-    ["input", "room", "房间号"],
     ["select", "ft", "数据类型筛选"],
     ["select", "fs", "状态筛选"],
     ["select", "fd", "设备筛选"],
@@ -136,7 +147,7 @@ test("dashboard and configuration controls have programmatic accessible names", 
   assert.match(html, /<button\b[^>]*aria-label="上一页"[^>]*data-act="page"/);
   assert.match(html, /<button\b[^>]*aria-label="下一页"[^>]*data-act="page"/);
   assert.match(html, /<div class="tabs" role="group" aria-label="页面视图">/);
-  assert.match(html, /<div class="seg" role="group" aria-label="上传顺序">/);
+  assert.match(html, /<div class="pp-actions" role="toolbar" aria-label="系统操作">/);
 });
 
 
