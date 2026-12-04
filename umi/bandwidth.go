@@ -91,9 +91,10 @@ var (
 // CurrentUploadParallel is read for every new object upload, so a changed
 // parallel setting affects subsequent files without rebuilding the OSS client.
 func CurrentUploadParallel(fallback int) int {
-	if n := int(runtimeParallel.Load()); n > 0 { return n }
-	if fallback > 0 { return fallback }
-	return 4
+	n := int(runtimeParallel.Load())
+	if n <= 0 { n = fallback }
+	if n <= 0 { n = 4 }
+	return min(n, adaptiveMaxParallel)
 }
 
 // ResetRuntimeTuning starts a fresh upload job from its configured baseline.
