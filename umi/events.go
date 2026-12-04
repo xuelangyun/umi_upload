@@ -130,6 +130,10 @@ func captureLiveStateSnapshot(cursors map[*sseSubscriber]sseSubscriberCursor, al
 	delete(scan, "t1")
 	delete(scan, "result")
 	current := selectCurrentJobLocked()
+	var progress *progViewSnapshot
+	if current != nil {
+		progress = snapshotProgViewLocked(current)
+	}
 	var jobID, action string
 	var jobT0 float64
 	var done bool
@@ -158,7 +162,7 @@ func captureLiveStateSnapshot(cursors map[*sseSubscriber]sseSubscriberCursor, al
 
 	var jobMap map[string]any
 	if current != nil {
-		prog := ProgView(current)
+		prog := buildProgView(progress)
 		delete(prog, "url")
 		jobMap = map[string]any{"id": jobID, "action": action, "t0": jobT0, "done": done, "prog": prog}
 	}
