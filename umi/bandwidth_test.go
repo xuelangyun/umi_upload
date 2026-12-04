@@ -89,7 +89,7 @@ func TestApplyRuntimeConfigUpdatesActiveLimiters(t *testing.T) {
 
 	cfg := map[string]string{
 		"jobs": "5", "ds_jobs": "3", "parallel": "7",
-		"max_jobs": "20", "max_parallel": "8", "target_mbps": "350",
+		"max_jobs": "20", "target_mbps": "350",
 	}
 	ApplyActiveRuntimeConfig(cfg, false)
 	if got := ActiveCfg()["target_mbps"]; got != "350" {
@@ -113,10 +113,10 @@ func TestApplyRuntimeConfigUpdatesActiveLimiters(t *testing.T) {
 	if fileLimit != 18 { t.Fatalf("unrelated config update reset file limit to %d, want 18", fileLimit) }
 	if got := CurrentUploadParallel(4); got != 8 { t.Fatalf("unrelated config update reset parallel to %d, want 8", got) }
 
-	// An explicit max_parallel change rebases the multipart limit immediately.
-	updated["max_parallel"] = "5"
+	// An explicit baseline parallel change rebases the runtime value immediately.
+	updated["parallel"] = "5"
 	ApplyActiveRuntimeConfig(updated, false)
-	if got := CurrentUploadParallel(4); got != 5 { t.Fatalf("parallel after lowering max_parallel = %d, want 5", got) }
+	if got := CurrentUploadParallel(4); got != 5 { t.Fatalf("parallel after changing baseline = %d, want 5", got) }
 }
 func TestResetRuntimeTuningRestoresConfiguredBaseline(t *testing.T) {
 	oldParallel := runtimeParallel.Load()
@@ -135,7 +135,7 @@ func TestResetRuntimeTuningRestoresConfiguredBaseline(t *testing.T) {
 
 	cfg := map[string]string{
 		"jobs": "5", "ds_jobs": "2", "parallel": "4",
-		"max_jobs": "20", "max_parallel": "12",
+		"max_jobs": "20",
 	}
 	ApplyActiveRuntimeConfig(cfg, false)
 	runtimeParallel.Store(9)
