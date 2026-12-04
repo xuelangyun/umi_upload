@@ -131,6 +131,9 @@ func (h *sseHub) needsScanLogsLocked(scanID int, scanLogSequence uint64) bool {
 // captureLiveStateSnapshot 组装实时推送所需的精简状态快照，按需复制任务与扫描日志切片以降低锁内分配。
 func captureLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) liveStateSnapshot {
 	scan := ScanView()
+	// 实时界面不使用扫描结果详情和结束时间，只保留实时展示所需字段。
+	delete(scan, "t1")
+	delete(scan, "result")
 
 	PL.Lock()
 	current := selectCurrentJobLocked()
@@ -162,6 +165,8 @@ func captureLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) liveStateSnapshot 
 	var jobMap map[string]any
 	if current != nil {
 		prog := ProgView(current)
+		// URL 不参与实时面板展示，避免每 250ms 重复传输可能较长的目标地址。
+		delete(prog, "url")
 		jobMap = map[string]any{
 			"id":     jobID,
 			"action": action,
@@ -257,8 +262,10 @@ func encodeLiveSSEFrame(snap liveStateSnapshot, update sseLogUpdate) ([]byte, er
 	for key, value := range snap.Scan {
 		scanWithLog[key] = value
 	}
-	scanWithLog["log"] = update.ScanDelta
-	scanWithLog["log_reset"] = update.ScanReset
+	if update.ScanReset || len(update.ScanDelta) > 0 {
+		scanWithLog["log"] = update.ScanDelta
+		scanWithLog["log_reset"] = update.ScanReset
+	}
 
 	var jobValue any
 	if snap.Job != nil {
@@ -266,8 +273,10 @@ func encodeLiveSSEFrame(snap liveStateSnapshot, update sseLogUpdate) ([]byte, er
 		for key, value := range snap.Job {
 			jobWithLog[key] = value
 		}
-		jobWithLog["log"] = update.JobDelta
-		jobWithLog["log_reset"] = update.JobReset
+		if update.JobReset || len(update.JobDelta) > 0 {
+			jobWithLog["log"] = update.JobDelta
+			jobWithLog["log_reset"] = update.JobReset
+		}
 		jobValue = jobWithLog
 	}
 
