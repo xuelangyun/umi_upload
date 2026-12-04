@@ -422,7 +422,7 @@ func UploadOrdered(ctx *JobContext, oss OSSClient, ds *DatasetMeta, inv []InvIte
 		if sz, ok := skipRemote[it.Rel]; ok && sz == it.Size {
 			AddProgressSent(ctx, it.Size)
 		} else {
-			plan := BuildUploadPartPlan(it.Size, EffectiveAdaptiveMaxParallel())
+			plan := BuildUploadPartPlan(it.Size, EffectiveAdaptiveParallel())
 			finishPart := BeginUploadPart(ctx, plan)
 			uerr := oss.UploadFile(it.Path, keyPrefix+it.Rel, it.Size, ckptSubDir, func(delta int64) {
 				AddProgressSent(ctx, delta)
@@ -630,7 +630,7 @@ func uploadBySliceVerified(ctx *JobContext, oss OSSClient, ds *DatasetMeta, sort
 				if sz, ok := skipRemote[item.Rel]; ok && sz == item.Size {
 					AddProgressSent(ctx, item.Size)
 				} else {
-					plan := BuildUploadPartPlan(item.Size, EffectiveAdaptiveMaxParallel())
+					plan := BuildUploadPartPlan(item.Size, EffectiveAdaptiveParallel())
 					finishPart := BeginUploadPart(ctx, plan)
 					uerr := oss.UploadFile(item.Path, keyPrefix+item.Rel, item.Size, ckptSubDir, func(delta int64) {
 						AddProgressSent(ctx, delta)
