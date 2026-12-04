@@ -636,9 +636,9 @@ func EffectiveAdaptiveParallel() int {
 }
 
 // BuildUploadPartPlan 根据文件大小与并发上限生成完整分片执行计划（小于阈值时为直传）。
-func BuildUploadPartPlan(fileSize int64, maxParallel int) UploadPartPlan {
-	if maxParallel <= 0 {
-		maxParallel = 12
+func BuildUploadPartPlan(fileSize int64, parallelLimit int) UploadPartPlan {
+	if parallelLimit <= 0 {
+		parallelLimit = adaptiveMaxParallel
 	}
 	if fileSize <= 0 {
 		return UploadPartPlan{PartSize: 0, PartCount: 1, Parallel: 1}
@@ -654,7 +654,7 @@ func BuildUploadPartPlan(fileSize int64, maxParallel int) UploadPartPlan {
 	return UploadPartPlan{
 		PartSize:  partSize,
 		PartCount: partCount,
-		Parallel:  CalcAdaptiveParallel(fileSize, partSize, maxParallel),
+		Parallel:  CalcAdaptiveParallel(fileSize, partSize, parallelLimit),
 	}
 }
 
