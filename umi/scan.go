@@ -964,11 +964,8 @@ func RowInfo(r *DatasetRecord) RowWarnings {
 	}
 }
 
-func ScanView() map[string]any {
-	PL.Lock()
+func scanViewLocked() map[string]any {
 	sc := Scan
-	PL.Unlock()
-
 	elapsed := 0.0
 	if sc.T0 > 0 {
 		endT := sc.T1
@@ -980,16 +977,17 @@ func ScanView() map[string]any {
 		}
 	}
 	return map[string]any{
-		"id":      sc.ID,
-		"running": sc.Running,
-		"stage":   sc.Stage,
-		"done":    sc.Done,
-		"total":   sc.Total,
-		"t0":      sc.T0,
-		"t1":      sc.T1,
-		"result":  sc.Result,
-		"elapsed": elapsed,
+		"id": sc.ID, "running": sc.Running, "stage": sc.Stage,
+		"done": sc.Done, "total": sc.Total, "t0": sc.T0,
+		"t1": sc.T1, "result": sc.Result, "elapsed": elapsed,
 	}
+}
+
+func ScanView() map[string]any {
+	PL.Lock()
+	view := scanViewLocked()
+	PL.Unlock()
+	return view
 }
 
 type ScanOpts struct {
