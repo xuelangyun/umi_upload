@@ -251,7 +251,7 @@ func (c *S3CompatibleClient) UploadFile(localPath, key string, size int64, _ str
 	if size < 0 {
 		return NewUploadError("本地文件大小无效: %s", localPath)
 	}
-	plan := BuildUploadPartPlan(size, EffectiveAdaptiveMaxParallel())
+	plan := BuildUploadPartPlan(size, EffectiveAdaptiveParallel())
 
 	var reported, progressReported int64
 	var progressMu sync.Mutex
