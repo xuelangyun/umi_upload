@@ -109,33 +109,27 @@ func TestTailLogIsBounded(t *testing.T) {
 
 func TestSSEHubKeepsIndependentClientLogCursors(t *testing.T) {
 	h := newSSEHub()
-	state := map[string]any{
-		"scan": map[string]any{"running": false},
-		"job": map[string]any{"id": "job-1", "done": false, "prog": map[string]any{"sent": 10}},
-		"bandwidth": map[string]any{"current_mbps": 1.0},
+	snap := liveStateSnapshot{
+		Scan: map[string]any{"running": false},
+		Job: map[string]any{"id": "job-1", "done": false, "prog": map[string]any{"sent": 10}},
+		JobID: "job-1", JobLogSeq: 3, JobLogs: []string{"one", "two", "three"},
 	}
-	stateJSON, _ := json.Marshal(state)
-	first := &sseSubscriber{events: make(chan []byte, 2), state: stateJSON, jobID: "job-1", logSequence: 1}
-	second := &sseSubscriber{events: make(chan []byte, 2), state: stateJSON, jobID: "job-1", logSequence: 2}
+	base, err := encodeLiveStateSnapshot(snap)
+	if err != nil { t.Fatal(err) }
+	first := &sseSubscriber{events: make(chan []byte, 2)}
+	second := &sseSubscriber{events: make(chan []byte, 2)}
+	cursors := map[*sseSubscriber]sseSubscriberCursor{
+		first: {state: base.state, jobID: "job-1", logSequence: 1},
+		second: {state: base.state, jobID: "job-1", logSequence: 2},
+	}
+	h.mu.Lock()
 	h.clients[first] = struct{}{}
 	h.clients[second] = struct{}{}
+	h.mu.Unlock()
+	h.broadcastSnapshot(snap, cursors)
 
-	h.publishLocked(state, "job-1", 3, []string{"one", "two", "three"})
-
-	readPayload := func(ch <-chan []byte) map[string]any {
-		t.Helper()
-		frame := <-ch
-		line := strings.Split(string(frame), "\n")[1]
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil {
-			t.Fatal(err)
-		}
-		return payload
-	}
-	firstPayload := readPayload(first.events)
-	secondPayload := readPayload(second.events)
-	firstJob := firstPayload["job"].(map[string]any)
-	secondJob := secondPayload["job"].(map[string]any)
+	firstJob := parseSSEStateFrame(t, <-first.events)["job"].(map[string]any)
+	secondJob := parseSSEStateFrame(t, <-second.events)["job"].(map[string]any)
 	if got := firstJob["log"].([]any); len(got) != 2 || got[0] != "two" || got[1] != "three" {
 		t.Fatalf("first client delta = %#v", got)
 	}
@@ -146,24 +140,42 @@ func TestSSEHubKeepsIndependentClientLogCursors(t *testing.T) {
 
 func TestSSEHubDisconnectsSlowSubscriber(t *testing.T) {
 	h := newSSEHub()
-	stateJSON, _ := json.Marshal(map[string]any{"value": 1})
-	sub := &sseSubscriber{
-		events: make(chan []byte, 1),
-		state: stateJSON,
-	}
+	sub := &sseSubscriber{events: make(chan []byte, 1)}
 	sub.events <- []byte("queued")
+	h.mu.Lock()
 	h.clients[sub] = struct{}{}
+	h.mu.Unlock()
+	snap := liveStateSnapshot{Scan: map[string]any{"running": false}, DatasetVersion: 1}
+	cursor := sseSubscriberCursor{state: []byte("old-state")}
+	h.broadcastSnapshot(snap, map[*sseSubscriber]sseSubscriberCursor{sub: cursor})
 
-	h.publishLocked(map[string]any{"value": 2}, "", 0, nil)
-
-	if _, exists := h.clients[sub]; exists {
-		t.Fatal("slow subscriber was not removed")
-	}
+	h.mu.Lock()
+	_, exists := h.clients[sub]
+	h.mu.Unlock()
+	if exists { t.Fatal("slow subscriber was not removed") }
 	if queued, open := <-sub.events; !open || string(queued) != "queued" {
 		t.Fatalf("queued event = %q, open = %v", queued, open)
 	}
-	if _, open := <-sub.events; open {
-		t.Fatal("slow subscriber channel was not closed after draining its queue")
+	if _, open := <-sub.events; open { t.Fatal("slow subscriber channel was not closed after draining its queue") }
+}
+
+func TestSSEStateIncludesDatasetVersionAndBandwidthProgress(t *testing.T) {
+	repSpeed := 12.5
+	snap := liveStateSnapshot{
+		Scan: map[string]any{"running": false},
+		Job: map[string]any{"id": "job-bandwidth", "done": false, "prog": map[string]any{
+			"speed": 10.0, "rep_speed": repSpeed, "active_uploads": 2,
+			"part_streams": 8, "part_size": int64(8 << 20), "part_count": 12, "part_parallel": 4,
+		}},
+		DatasetVersion: 42,
+	}
+	frame, err := encodeLiveSSEFrame(snap, sseLogUpdate{})
+	if err != nil { t.Fatalf("encode SSE state: %v", err) }
+	payload := parseSSEStateFrame(t, frame)
+	if got := payload["dataset_version"]; got != float64(42) { t.Fatalf("dataset_version = %#v, want 42", got) }
+	prog := payload["job"].(map[string]any)["prog"].(map[string]any)
+	for key, want := range map[string]float64{"speed": 10, "rep_speed": repSpeed, "active_uploads": 2, "part_streams": 8, "part_size": 8 << 20, "part_count": 12, "part_parallel": 4} {
+		if got, ok := prog[key].(float64); !ok || got != want { t.Fatalf("%s = %#v, want %v", key, prog[key], want) }
 	}
 }
 
@@ -201,29 +213,6 @@ func TestServeEventsRejectsNonGet(t *testing.T) {
 	serveEvents(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestSSEStateIncludesDatasetVersion(t *testing.T) {
-	frame, err := encodeSSEState(map[string]any{
-		"scan": map[string]any{"running": false},
-		"job": nil,
-		"bandwidth": map[string]any{"current_mbps": 0.0},
-		"dataset_version": uint64(42),
-	}, nil, false)
-	if err != nil {
-		t.Fatalf("encode SSE state: %v", err)
-	}
-	lines := strings.Split(string(frame), "\n")
-	if len(lines) < 2 {
-		t.Fatalf("invalid SSE frame: %q", frame)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[1], "data: ")), &payload); err != nil {
-		t.Fatalf("decode SSE payload: %v", err)
-	}
-	if got := payload["dataset_version"]; got != float64(42) {
-		t.Fatalf("dataset_version = %#v, want 42", got)
 	}
 }
 
