@@ -89,7 +89,7 @@ func TestApplyRuntimeConfigUpdatesActiveLimiters(t *testing.T) {
 
 	cfg := map[string]string{
 		"jobs": "5", "ds_jobs": "3", "parallel": "7",
-		"max_jobs": "20", "target_mbps": "350",
+		"max_jobs": "20", "max_parallel": "5", "target_mbps": "350",
 	}
 	ApplyActiveRuntimeConfig(cfg, false)
 	if got := ActiveCfg()["target_mbps"]; got != "350" {
@@ -99,7 +99,7 @@ func TestApplyRuntimeConfigUpdatesActiveLimiters(t *testing.T) {
 	_, datasetLimit := datasets.Stats()
 	if fileLimit != 15 { t.Fatalf("file limit = %d, want 15", fileLimit) }
 	if datasetLimit != 3 { t.Fatalf("dataset limit = %d, want 3", datasetLimit) }
-	if got := CurrentUploadParallel(4); got != 7 { t.Fatalf("parallel = %d, want 7", got) }
+	if got := CurrentUploadParallel(4); got != 7 { t.Fatalf("parallel = %d, want 7 (legacy max_parallel must be ignored)", got) }
 
 	// Simulate tuner-discovered concurrency. Updating non-concurrency
 	// settings must retain these values rather than resetting to the baseline.
