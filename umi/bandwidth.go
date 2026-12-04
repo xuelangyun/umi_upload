@@ -124,9 +124,7 @@ func ApplyRuntimeConfig(cfg map[string]string) {
 
 func applyRuntimeConfigLocked(cfg map[string]string) {
 	previous := runtimeAppliedCfg
-	parallelChanged := previous == nil ||
-		previous["parallel"] != cfg["parallel"] ||
-		previous["max_parallel"] != cfg["max_parallel"]
+	parallelChanged := previous == nil || previous["parallel"] != cfg["parallel"]
 	fileLimitChanged := previous == nil ||
 		previous["jobs"] != cfg["jobs"] ||
 		previous["ds_jobs"] != cfg["ds_jobs"] ||
@@ -149,8 +147,7 @@ func applyRuntimeConfigLocked(cfg map[string]string) {
 	if parallelChanged {
 		parallel, _ := strconv.Atoi(cfg["parallel"])
 		if parallel < 1 { parallel = 4 }
-		maxParallel := configInt(cfg, "max_parallel", 12)
-		if parallel > maxParallel { parallel = maxParallel }
+		if parallel > adaptiveMaxParallel { parallel = adaptiveMaxParallel }
 		runtimeParallel.Store(int64(parallel))
 	}
 	if fileLimitChanged && limiter != nil {
@@ -262,7 +259,7 @@ type bandwidthTuneDecision struct {
 }
 
 // decideBandwidthTune contains the tuner policy without side effects so its
-// thresholds and concurrency ceilings can be tested independently.
+// thresholds and the built-in per-file concurrency ceiling can be tested independently.
 func decideBandwidthTune(enabled bool, targetMbps, speedMbps float64, active, fileLimit, parallel, maxFiles, maxParallel int) bandwidthTuneDecision {
 	d := bandwidthTuneDecision{
 		fileLimit: fileLimit,
@@ -300,10 +297,10 @@ func decideBandwidthTune(enabled bool, targetMbps, speedMbps float64, active, fi
 		return d
 	}
 	if active < fileLimit {
-		d.state, d.reason = "task-limited", "可用上传文件不足，且分片并发已达到上限"
+		d.state, d.reason = "task-limited", "可用上传文件不足，且单文件分片并发已达到算法上限"
 		return d
 	}
-	d.state, d.reason = "limit-reached", "已达到配置的最大并发，可能受线路、OSS、磁盘或 CPU 限制"
+	d.state, d.reason = "limit-reached", "单文件分片并发已达到算法上限，可能受线路、OSS、磁盘或 CPU 限制"
 	return d
 }
 
@@ -346,7 +343,6 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 				enabled := configBool(cfg, "auto_tune", true)
 				target := configFloat(cfg, "target_mbps", 0)
 				maxFiles := configInt(cfg, "max_jobs", 10)
-				maxParallel := configInt(cfg, "max_parallel", 12)
 				speed := job.M.Speed() * 8 / 1e6
 				active, currentLimit := job.UploadLimiter.Stats()
 				parallel := CurrentUploadParallel(4)
@@ -354,7 +350,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 				changeNotice := ""
 				switch {
 				case !enabled:
-					decision = decideBandwidthTune(false, target, speed, active, currentLimit, parallel, maxFiles, maxParallel)
+					decision = decideBandwidthTune(false, target, speed, active, currentLimit, parallel, maxFiles, adaptiveMaxParallel)
 				case time.Since(lastTune) < 20*time.Second:
 					// Keep the displayed throughput and active counts fresh without
 					// increasing concurrency more often than the established cadence.
@@ -374,7 +370,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 							state: "waiting", reason: reason,
 						}
 					} else {
-						decision = decideBandwidthTune(enabled, target, speed, active, currentLimit, parallel, maxFiles, maxParallel)
+						decision = decideBandwidthTune(enabled, target, speed, active, currentLimit, parallel, maxFiles, adaptiveMaxParallel)
 					}
 				}
 
@@ -430,10 +426,7 @@ func StartBandwidthTuner(job *Job, _ map[string]string) func() {
 						break
 					}
 					currentParallel := CurrentUploadParallel(4)
-					nextParallel := currentParallel + 1
-					if ceiling := configInt(latestCfg, "max_parallel", 12); nextParallel > ceiling {
-						nextParallel = ceiling
-					}
+					nextParallel := min(currentParallel+1, adaptiveMaxParallel)
 					if nextParallel > currentParallel {
 						runtimeParallel.Store(int64(nextParallel))
 						changeNotice = fmt.Sprintf("后续文件分片并发 %d → %d", currentParallel, nextParallel)
