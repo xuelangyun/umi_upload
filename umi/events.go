@@ -332,12 +332,34 @@ func (h *sseHub) broadcastSnapshot(snap liveStateSnapshot, cursors map[*sseSubsc
 	if err != nil { return }
 	pending := make(map[*sseSubscriber][]byte, len(cursors))
 	scanKey := strconv.Itoa(snap.ScanID)
+	var sharedFrame []byte
 	for sub, cursor := range cursors {
 		jobDelta, jobReset := sseLogDelta(cursor.jobID, cursor.logSequence, snap.JobID, snap.JobLogSeq, snap.JobLogs)
 		scanDelta, scanReset := sseLogDelta(strconv.Itoa(cursor.scanID), cursor.scanLogSequence, scanKey, snap.ScanLogSeq, snap.ScanLogs)
-		if bytes.Equal(cursor.state, base.state) && !jobReset && len(jobDelta) == 0 && !scanReset && len(scanDelta) == 0 { continue }
-		frame, err := base.frame(sseLogUpdate{JobDelta: jobDelta, JobReset: jobReset, ScanDelta: scanDelta, ScanReset: scanReset})
-		if err == nil { pending[sub] = frame }
+		if bytes.Equal(cursor.state, base.state) && !jobReset && len(jobDelta) == 0 && !scanReset && len(scanDelta) == 0 {
+			continue
+		}
+
+		hasLogUpdate := jobReset || len(jobDelta) > 0 || scanReset || len(scanDelta) > 0
+		var frame []byte
+		if !hasLogUpdate {
+			if sharedFrame == nil {
+				sharedFrame, err = base.frame(sseLogUpdate{})
+				if err != nil {
+					continue
+				}
+			}
+			frame = sharedFrame
+		} else {
+			frame, err = base.frame(sseLogUpdate{
+				JobDelta: jobDelta, JobReset: jobReset,
+				ScanDelta: scanDelta, ScanReset: scanReset,
+			})
+			if err != nil {
+				continue
+			}
+		}
+		pending[sub] = frame
 	}
 	h.mu.Lock()
 	for sub, frame := range pending {
