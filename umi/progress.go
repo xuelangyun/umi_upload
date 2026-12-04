@@ -417,53 +417,65 @@ func joinSlash(parts []string) string {
 	return s
 }
 
-// ProgView aggregates progress across all concurrently running dataset workers in a Job, matching sample/umi/progress.py.
-func ProgView(j *Job) map[string]any {
-	PL.Lock()
+// progViewActSnapshot contains the worker fields needed to build a progress view.
+type progViewActSnapshot struct {
+	ProgState
+	Last float64
+}
+
+type progViewSnapshot struct {
+	acts []progViewActSnapshot
+	base, total int64
+	done bool
+	action string
+	t0 float64
+	tEnd *float64
+	dsN, ok, fail int
+	activeUploads, partStreams int
+	partSize int64
+	partCount, partParallel int
+	meter *Meter
+}
+
+// snapshotProgViewLocked copies progress inputs while PL is already held.
+func snapshotProgViewLocked(j *Job) *progViewSnapshot {
 	if j == nil {
-		PL.Unlock()
 		return nil
 	}
-
-	type actSnap struct {
-		ProgState
-		Last float64
+	snapshot := &progViewSnapshot{
+		acts: make([]progViewActSnapshot, len(j.Actives)),
+		base: j.Base,
+		total: j.TotalUnits,
+		done: j.Done,
+		action: j.Action,
+		t0: j.T0,
+		dsN: j.Count,
+		activeUploads: len(j.activeParts),
+		meter: j.M,
 	}
-	acts := make([]actSnap, len(j.Actives))
-	for i, a := range j.Actives {
-		acts[i] = actSnap{ProgState: a.Prog, Last: a.LastSpeed}
+	if snapshot.total < 1 {
+		snapshot.total = 1
 	}
-	base := j.Base
-	tot := j.TotalUnits
-	if tot < 1 {
-		tot = 1
-	}
-	done := j.Done
-	action := j.Action
-	t0 := j.T0
-	var tEnd *float64
 	if j.TEnd != nil {
 		v := *j.TEnd
-		tEnd = &v
+		snapshot.tEnd = &v
 	}
-	dsN := j.Count
-	ok := 0
-	fail := 0
+	for i, a := range j.Actives {
+		snapshot.acts[i] = progViewActSnapshot{ProgState: a.Prog, Last: a.LastSpeed}
+	}
 	for _, it := range j.Items {
 		if it.State == "done" {
-			ok++
+			snapshot.ok++
 		} else if it.State == "fail" {
-			fail++
+			snapshot.fail++
 		}
 	}
-	activeUploads := len(j.activeParts)
-	partStreams := 0
 	var repMultipart UploadPartPlan
 	var repSingle UploadPartPlan
 	hasMultipart := false
 	hasSingle := false
 	for _, plan := range j.activeParts {
-		partStreams += plan.Parallel
+		snapshot.partStreams += plan.Parallel
 		if plan.PartCount > 1 {
 			if !hasMultipart || plan.PartSize > repMultipart.PartSize ||
 				(plan.PartSize == repMultipart.PartSize && (plan.PartCount > repMultipart.PartCount ||
@@ -476,21 +488,40 @@ func ProgView(j *Job) map[string]any {
 			hasSingle = true
 		}
 	}
-	var partSize int64
-	var partCount, partParallel int
 	switch {
 	case hasMultipart:
-		partSize = repMultipart.PartSize
-		partCount = repMultipart.PartCount
-		partParallel = repMultipart.Parallel
+		snapshot.partSize = repMultipart.PartSize
+		snapshot.partCount = repMultipart.PartCount
+		snapshot.partParallel = repMultipart.Parallel
 	case hasSingle:
-		partSize = repSingle.PartSize
-		partCount = 1
-		partParallel = 1
+		snapshot.partSize = repSingle.PartSize
+		snapshot.partCount = 1
+		snapshot.partParallel = 1
 	}
-	meter := j.M
-	PL.Unlock()
+	return snapshot
+}
 
+// ProgView aggregates progress across all concurrently running dataset workers in a Job.
+func ProgView(j *Job) map[string]any {
+	PL.Lock()
+	snapshot := snapshotProgViewLocked(j)
+	PL.Unlock()
+	return buildProgView(snapshot)
+}
+
+func buildProgView(snapshot *progViewSnapshot) map[string]any {
+	if snapshot == nil {
+		return nil
+	}
+	acts := snapshot.acts
+	base, tot := snapshot.base, snapshot.total
+	done, action := snapshot.done, snapshot.action
+	t0, tEnd := snapshot.t0, snapshot.tEnd
+	dsN, ok, fail := snapshot.dsN, snapshot.ok, snapshot.fail
+	activeUploads, partStreams := snapshot.activeUploads, snapshot.partStreams
+	partSize := snapshot.partSize
+	partCount, partParallel := snapshot.partCount, snapshot.partParallel
+	meter := snapshot.meter
 	now := nowSec()
 	endT := now
 	if tEnd != nil {
