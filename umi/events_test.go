@@ -403,11 +403,13 @@ func TestSSEHubStreamsScanTimingLogs(t *testing.T) {
 
 	h := newSSEHub()
 	sub := &sseSubscriber{events: make(chan []byte, 8)}
-	h.mu.Lock()
-	snap := captureLiveStateSnapshot(h, true)
+	snap := captureLiveStateSnapshot(nil, true)
+	base, err := encodeLiveStateSnapshot(snap)
+	if err != nil { t.Fatal(err) }
 	sub.scanID = snap.ScanID
 	sub.scanLogSequence = snap.ScanLogSeq
-	sub.state, _ = snapshotBaseJSON(snap)
+	sub.state = base.state
+	h.mu.Lock()
 	h.clients[sub] = struct{}{}
 	h.mu.Unlock()
 	go h.run(ctx)
