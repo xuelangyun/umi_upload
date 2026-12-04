@@ -546,6 +546,7 @@ const (
 	adaptiveMaxPartNumInner  int64 = 1000
 	adaptiveMaxIdealPartNum  int64 = 500
 	adaptiveAlignBytes       int64 = 1024 * 1024
+	adaptiveMaxParallel            = 12
 )
 
 // UploadPartPlan 描述单个文件本次上传使用的自适应分片尺寸、分片总数与分片并发数。
@@ -593,7 +594,7 @@ func CalcAdaptivePartSize(fileSize int64) int64 {
 }
 
 // CalcAdaptiveParallel 严格按 oss-browser2 阶梯策略依据分片数确定单文件分片并发度。
-func CalcAdaptiveParallel(fileSize, partSize int64, maxParallel int) int {
+func CalcAdaptiveParallel(fileSize, partSize int64, parallelLimit int) int {
 	if fileSize <= MultipartThreshold || partSize <= 0 {
 		return 1
 	}
@@ -614,10 +615,10 @@ func CalcAdaptiveParallel(fileSize, partSize int64, maxParallel int) int {
 	case partCount <= 500:
 		parallel = 10
 	default:
-		parallel = 12
+		parallel = adaptiveMaxParallel
 	}
-	if maxParallel > 0 && parallel > maxParallel {
-		parallel = maxParallel
+	if parallelLimit > 0 && parallel > parallelLimit {
+		parallel = parallelLimit
 	}
 	if parallel > partCount {
 		parallel = partCount
@@ -628,9 +629,10 @@ func CalcAdaptiveParallel(fileSize, partSize int64, maxParallel int) int {
 	return parallel
 }
 
-// EffectiveAdaptiveMaxParallel 返回当前生效的分片并发上限（至少保留默认阶梯上限 12）。
-func EffectiveAdaptiveMaxParallel() int {
-	return max(12, configInt(ActiveCfg(), "max_parallel", 12))
+// EffectiveAdaptiveParallel 返回当前运行时生效的分片并发基准值。
+// 动态调优只影响后续开始的文件，不改变正在上传的文件。
+func EffectiveAdaptiveParallel() int {
+	return CurrentUploadParallel(4)
 }
 
 // BuildUploadPartPlan 根据文件大小与并发上限生成完整分片执行计划（小于阈值时为直传）。
@@ -754,7 +756,7 @@ func (c *AliyunOSSClient) UploadFile(localPath, key string, size int64, ckptDir 
 		return NewUploadError("本地文件大小无效: %s", localPath)
 	}
 
-	plan := BuildUploadPartPlan(size, EffectiveAdaptiveMaxParallel())
+	plan := BuildUploadPartPlan(size, EffectiveAdaptiveParallel())
 	useCheckpoint := size >= MultipartThreshold && ckptDir != ""
 	if useCheckpoint {
 		if err := os.MkdirAll(ckptDir, 0o700); err != nil {
