@@ -281,15 +281,11 @@ func RunJob(job *Job, action string, recs []*DatasetRecord, c map[string]string)
 			break
 		}
 		wg.Add(1)
-		datasetDone := make(chan struct{})
-		go func(idx int, rec *DatasetRecord, done chan struct{}) {
+		go func(idx int, rec *DatasetRecord) {
 			defer wg.Done()
 			defer datasetLimiter.Release()
-			defer close(done)
 			ProcessOne(job, idx, rec, action, c)
-		}(i, r, datasetDone)
-
-
+		}(i, r)
 	}
 	wg.Wait()
 
