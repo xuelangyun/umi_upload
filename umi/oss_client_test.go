@@ -124,6 +124,24 @@ func TestCalcAdaptiveParallel(t *testing.T) {
 	}
 }
 
+func TestBuildUploadPartPlanUsesRuntimeParallel(t *testing.T) {
+	old := runtimeParallel.Load()
+	defer runtimeParallel.Store(old)
+
+	mb := int64(1024 * 1024)
+	runtimeParallel.Store(4)
+	plan4 := BuildUploadPartPlan(100*mb, EffectiveAdaptiveParallel())
+	if plan4.Parallel != 4 {
+		t.Fatalf("parallel at runtime setting 4 = %d, want 4", plan4.Parallel)
+	}
+
+	runtimeParallel.Store(8)
+	plan8 := BuildUploadPartPlan(100*mb, EffectiveAdaptiveParallel())
+	if plan8.Parallel != 8 {
+		t.Fatalf("parallel after runtime tuning to 8 = %d, want 8", plan8.Parallel)
+	}
+}
+
 func TestBuildUploadPartPlanAndProgViewTelemetry(t *testing.T) {
 	mb := int64(1024 * 1024)
 	directPlan := BuildUploadPartPlan(4*mb, 12)
