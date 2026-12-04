@@ -499,12 +499,12 @@ func serveEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case frame, open := <-events:
-			if !open || writeSSEFrame(w, flusher, frame) != nil {
+			if !open || writeSSEFrame(w, controller, frame) != nil {
 				return
 			}
 			heartbeat.Reset(sseHeartbeatInterval)
 		case <-heartbeat.C:
-			if writeSSEFrame(w, flusher, []byte(": keep-alive\n\n")) != nil {
+			if writeSSEFrame(w, controller, []byte(": keep-alive\n\n")) != nil {
 				return
 			}
 		}
