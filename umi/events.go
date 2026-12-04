@@ -263,7 +263,11 @@ func encodeLiveSSEFrame(snap liveStateSnapshot, update sseLogUpdate) ([]byte, er
 		scanWithLog[key] = value
 	}
 	if update.ScanReset || len(update.ScanDelta) > 0 {
-		scanWithLog["log"] = update.ScanDelta
+		delta := update.ScanDelta
+		if delta == nil {
+			delta = []string{}
+		}
+		scanWithLog["log"] = delta
 		scanWithLog["log_reset"] = update.ScanReset
 	}
 
@@ -274,7 +278,11 @@ func encodeLiveSSEFrame(snap liveStateSnapshot, update sseLogUpdate) ([]byte, er
 			jobWithLog[key] = value
 		}
 		if update.JobReset || len(update.JobDelta) > 0 {
-			jobWithLog["log"] = update.JobDelta
+			delta := update.JobDelta
+			if delta == nil {
+				delta = []string{}
+			}
+			jobWithLog["log"] = delta
 			jobWithLog["log_reset"] = update.JobReset
 		}
 		jobValue = jobWithLog
