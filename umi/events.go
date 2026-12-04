@@ -226,6 +226,8 @@ func appendSSELogFields(raw, delta []byte, reset, include bool) ([]byte, error) 
 }
 
 func (base liveStateEncoding) frame(update sseLogUpdate) ([]byte, error) {
+	if update.JobDelta == nil { update.JobDelta = []string{} }
+	if update.ScanDelta == nil { update.ScanDelta = []string{} }
 	jobDelta, err := json.Marshal(update.JobDelta)
 	if err != nil { return nil, err }
 	scanDelta, err := json.Marshal(update.ScanDelta)
