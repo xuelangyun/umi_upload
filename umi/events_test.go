@@ -462,6 +462,50 @@ func TestSSEHubStreamsScanTimingLogs(t *testing.T) {
 	}
 }
 
+func TestCaptureLiveStateSnapshotWithActiveJobDoesNotDeadlock(t *testing.T) {
+	PL.Lock()
+	oldJobs, oldScan := Jobs, Scan
+	job := &Job{
+		ID:         "sse-snapshot-job",
+		Action:     "upload",
+		T0:         nowSec(),
+		TotalUnits: 100,
+		Units:      []int64{100},
+		M:          NewMeter(),
+	}
+	Jobs = map[string]*Job{job.ID: job}
+	Scan = ScanState{ID: 1, Stage: "测试"}
+	PL.Unlock()
+
+	finished := false
+	defer func() {
+		// 若快照回归为死锁，避免清理代码再次等待同一把被卡住的锁。
+		if finished {
+			PL.Lock()
+			Jobs, Scan = oldJobs, oldScan
+			PL.Unlock()
+		}
+	}()
+
+	done := make(chan liveStateSnapshot, 1)
+	go func() {
+		done <- captureLiveStateSnapshot(nil, true)
+	}()
+
+	select {
+	case snap := <-done:
+		finished = true
+		if snap.Job == nil {
+			t.Fatal("expected active job in live snapshot")
+		}
+		if _, ok := snap.Job["prog"].(map[string]any); !ok {
+			t.Fatalf("job progress missing or invalid: %#v", snap.Job["prog"])
+		}
+	case <-time.After(time.Second):
+		t.Fatal("capturing an active-job SSE snapshot deadlocked")
+	}
+}
+
 func TestServeLogsReturnsFullHistoryBySource(t *testing.T) {
 	PL.Lock()
 	oldJobs := Jobs
