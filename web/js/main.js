@@ -213,15 +213,53 @@ async function poll() {
 
 /** 同步或增量合并扫描过程与耗时分析日志 */
 function syncScanLog(scan, resetAll) {
-  if (!scan || !Array.isArray(scan.log)) return;
-  const lines = scan.log;
+  if (!scan) return;
   const scanID = Number(scan.id || 0);
-  if (resetAll || scan.log_reset || S.scanID !== scanID) {
-    S.scanLog = lines.slice(-250);
-  } else if (lines.length) {
-    S.scanLog = (S.scanLog || []).concat(lines).slice(-250);
+  if (!Array.isArray(scan.log)) {
+    if (S.scanID !== scanID) S.scanLog = [];
+    S.scanID = scanID;
+    return;
   }
+  const lines = scan.log;
+  if (resetAll || scan.log_reset || S.scanID !== scanID) S.scanLog = lines.slice(-250);
+  else if (lines.length) S.scanLog = (S.scanLog || []).concat(lines).slice(-250);
   S.scanID = scanID;
+}
+
+/** 统一处理完整快照与 SSE 的进度、扫描日志和任务日志同步。 */
+function applyProgressSnapshot(scan, job, full = false) {
+  if (full) {
+    syncScanLog(scan, true);
+    if (job) {
+      S.jobID = job.id;
+      S.jobLog = (job.log || []).slice(-250);
+      showJob({...job, log: pickActiveLog(scan, job)});
+    } else if ((S.scanLog || []).length || S.lastLogSource) {
+      renderLog(pickActiveLog(scan, null));
+    }
+    if (S.logViewer.open) loadFullLog(S.logViewer.source).catch(() => {});
+    return;
+  }
+
+  const scanLines = Array.isArray(scan && scan.log) ? scan.log : null;
+  const scanID = Number(scan.id || 0);
+  const scanReset = !!(scan.log_reset || S.scanID !== scanID);
+  syncScanLog(scan, false);
+  if (S.logViewer.open && scanLines && (scanReset || scanLines.length)) {
+    appendFullLogDelta('scan', scanID, scanLines, scanReset);
+  }
+
+  if (job) {
+    const lines = Array.isArray(job.log) ? job.log : [];
+    const jobReset = !!(job.log_reset || S.jobID !== job.id);
+    if (jobReset) S.jobLog = lines.slice(-250);
+    else if (lines.length) S.jobLog = (S.jobLog || []).concat(lines).slice(-250);
+    S.jobID = job.id;
+    showJob({...job, log: pickActiveLog(scan, job)});
+    if (S.logViewer.open && (jobReset || lines.length)) appendFullLogDelta('job', job.id, lines, jobReset);
+  } else if ((S.scanLog || []).length || S.lastLogSource) {
+    renderLog(pickActiveLog(scan, null));
+  }
 }
 
 function applyFullState(s, was) {
@@ -242,14 +280,7 @@ function applyFullState(s, was) {
   if (!$('fs').options.length) setStatusOptions();
   if (S.view === 1) fillOptions();
   if (!S.roots.length) $('pl').textContent = '先点「＋ 添加目录」（可一次勾选多个盘符），再点「扫描」';
-  syncScanLog(s.scan, true);
-  if (s.job) {
-    S.jobID = s.job.id; S.jobLog = (s.job.log || []).slice(-250);
-    showJob({...s.job, log: pickActiveLog(s.scan, s.job)});
-  } else if ((S.scanLog || []).length || S.lastLogSource) {
-    renderLog(pickActiveLog(s.scan, null));
-  }
-  if (S.logViewer.open) loadFullLog(S.logViewer.source).catch(() => {});
+  applyProgressSnapshot(s.scan, s.job, true);
   (S.view === 2 && was && !S.busy) ? loadRecords() : draw();
 }
 
@@ -267,21 +298,7 @@ function applyLiveState(s) {
   if (s.dataset_version !== undefined) refreshDatasetSnapshot(s.dataset_version).catch(() => {});
   S.busy = busyNow; S.scanning = !!s.scan.running; S.prevScan = s.scan.running;
   setScanUi(s.scan, (S.roots || []).length);
-  const scanLines = s.scan && Array.isArray(s.scan.log) ? s.scan.log : null;
-  const scanReset = !!(s.scan && (s.scan.log_reset || S.scanID !== Number(s.scan.id || 0)));
-  syncScanLog(s.scan, false);
-  if (S.logViewer.open && scanLines) appendFullLogDelta('scan', Number(s.scan.id || 0), scanLines, scanReset);
-  if (s.job) {
-    const lines = Array.isArray(s.job.log) ? s.job.log : [];
-    const jobReset = !!(s.job.log_reset || S.jobID !== s.job.id);
-    if (jobReset) S.jobLog = lines.slice(-250);
-    else if (lines.length) S.jobLog = (S.jobLog || []).concat(lines).slice(-250);
-    S.jobID = s.job.id;
-    showJob({...s.job, log: pickActiveLog(s.scan, s.job)});
-    if (S.logViewer.open) appendFullLogDelta('job', s.job.id, lines, jobReset);
-  } else if ((S.scanLog || []).length || S.lastLogSource) {
-    renderLog(pickActiveLog(s.scan, null));
-  }
+  applyProgressSnapshot(s.scan, s.job, false);
 }
 
 async function pollFallback() {
