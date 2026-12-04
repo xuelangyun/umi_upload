@@ -462,6 +462,58 @@ func TestSSEHubStreamsScanTimingLogs(t *testing.T) {
 	}
 }
 
+func TestEncodeLiveSSEFrameOmitsUnchangedLogFields(t *testing.T) {
+	snap := liveStateSnapshot{
+		Scan: map[string]any{"id": 1, "running": true},
+		Job: map[string]any{"id": "job-1", "done": false, "prog": map[string]any{"pct": 10}},
+	}
+	frame, err := encodeLiveSSEFrame(snap, sseLogUpdate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := parseSSEStateFrame(t, frame)
+	scan := payload["scan"].(map[string]any)
+	job := payload["job"].(map[string]any)
+	if _, ok := scan["log"]; ok {
+		t.Fatal("unchanged scan log should be omitted")
+	}
+	if _, ok := scan["log_reset"]; ok {
+		t.Fatal("unchanged scan reset flag should be omitted")
+	}
+	if _, ok := job["log"]; ok {
+		t.Fatal("unchanged job log should be omitted")
+	}
+	if _, ok := job["log_reset"]; ok {
+		t.Fatal("unchanged job reset flag should be omitted")
+	}
+}
+
+func TestEncodeLiveSSEFrameIncludesLogReset(t *testing.T) {
+	snap := liveStateSnapshot{
+		Scan: map[string]any{"id": 2, "running": true},
+		Job: map[string]any{"id": "job-2", "done": false, "prog": map[string]any{"pct": 0}},
+	}
+	frame, err := encodeLiveSSEFrame(snap, sseLogUpdate{JobReset: true, ScanReset: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := parseSSEStateFrame(t, frame)
+	scan := payload["scan"].(map[string]any)
+	job := payload["job"].(map[string]any)
+	if reset, ok := scan["log_reset"].(bool); !ok || !reset {
+		t.Fatalf("scan log reset missing: %#v", scan)
+	}
+	if reset, ok := job["log_reset"].(bool); !ok || !reset {
+		t.Fatalf("job log reset missing: %#v", job)
+	}
+	if logs, ok := scan["log"].([]any); !ok || len(logs) != 0 {
+		t.Fatalf("scan reset log must be an empty array: %#v", scan["log"])
+	}
+	if logs, ok := job["log"].([]any); !ok || len(logs) != 0 {
+		t.Fatalf("job reset log must be an empty array: %#v", job["log"])
+	}
+}
+
 func TestCaptureLiveStateSnapshotWithActiveJobDoesNotDeadlock(t *testing.T) {
 	PL.Lock()
 	oldJobs, oldScan := Jobs, Scan
