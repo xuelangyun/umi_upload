@@ -120,7 +120,7 @@ func TestCalcAdaptiveParallel(t *testing.T) {
 		t.Fatalf("525-part stepped parallel = %d, want 12", got)
 	}
 	if got := CalcAdaptiveParallel(100*mb, 4*mb, 6); got != 6 {
-		t.Fatalf("clamped maxParallel = %d, want 6", got)
+		t.Fatalf("runtime parallel limit = %d, want 6", got)
 	}
 }
 
