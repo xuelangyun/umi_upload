@@ -157,14 +157,17 @@ func captureLiveStateSnapshot(h *sseHub, alwaysCopyLogs bool) liveStateSnapshot 
 	}
 	PL.Unlock()
 
+	// ProgView 会自行获取 PL 锁，因此必须在上面的状态锁释放后调用。
+	// 不能在持有 PL 时调用：sync.Mutex 不可重入，会导致活跃任务的 SSE 快照死锁。
 	var jobMap map[string]any
 	if current != nil {
+		prog := ProgView(current)
 		jobMap = map[string]any{
 			"id":     jobID,
 			"action": action,
 			"t0":     jobT0,
 			"done":   done,
-			"prog":   ProgView(current),
+			"prog":   prog,
 		}
 	}
 	return liveStateSnapshot{
