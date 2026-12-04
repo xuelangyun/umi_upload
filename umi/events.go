@@ -212,40 +212,61 @@ func encodeLiveStateSnapshot(snap liveStateSnapshot) (liveStateEncoding, error) 
 	return liveStateEncoding{state: stateJSON, scan: scanJSON, job: jobJSON, version: snap.DatasetVersion}, nil
 }
 
-func appendSSELogFields(raw, delta []byte, reset, include bool) ([]byte, error) {
-	if !include || len(raw) == 0 || bytes.Equal(raw, []byte("null")) { return raw, nil }
-	if delta == nil { delta = []byte("[]") }
+func appendSSELogFields(raw, delta []byte, reset bool) []byte {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return raw
+	}
+	if delta == nil {
+		delta = []byte("[]")
+	}
 	out := make([]byte, 0, len(raw)+len(delta)+32)
 	out = append(out, raw[:len(raw)-1]...)
 	out = append(out, `, "log":`...)
 	out = append(out, delta...)
 	out = append(out, `, "log_reset":`...)
-	if reset { out = append(out, "true"...) } else { out = append(out, "false"...) }
-	out = append(out, '}')
-	return out, nil
+	if reset {
+		out = append(out, "true"...)
+	} else {
+		out = append(out, "false"...)
+	}
+	return append(out, '}')
 }
 
 func (base liveStateEncoding) frame(update sseLogUpdate) ([]byte, error) {
-	if update.JobDelta == nil { update.JobDelta = []string{} }
-	if update.ScanDelta == nil { update.ScanDelta = []string{} }
-	jobDelta, err := json.Marshal(update.JobDelta)
-	if err != nil { return nil, err }
-	scanDelta, err := json.Marshal(update.ScanDelta)
-	if err != nil { return nil, err }
-	scanJSON, err := appendSSELogFields(base.scan, scanDelta, update.ScanReset, update.ScanReset || len(update.ScanDelta) > 0)
-	if err != nil { return nil, err }
-	jobJSON, err := appendSSELogFields(base.job, jobDelta, update.JobReset, update.JobReset || len(update.JobDelta) > 0)
-	if err != nil { return nil, err }
-	raw, err := json.Marshal(struct {
-		Scan json.RawMessage `json:"scan"`
-		Job json.RawMessage `json:"job"`
-		DatasetVersion uint64 `json:"dataset_version"`
-	}{scanJSON, jobJSON, base.version})
-	if err != nil { return nil, err }
-	frame := make([]byte, 0, len(raw)+24)
-	frame = append(frame, "event: state\ndata: "...)
-	frame = append(frame, raw...)
-	frame = append(frame, '\n', '\n')
+	scanJSON := base.scan
+	jobJSON := base.job
+
+	if include := update.ScanReset || len(update.ScanDelta) > 0; include {
+		delta := update.ScanDelta
+		if delta == nil {
+			delta = []string{}
+		}
+		encoded, err := json.Marshal(delta)
+		if err != nil {
+			return nil, err
+		}
+		scanJSON = appendSSELogFields(scanJSON, encoded, update.ScanReset)
+	}
+	if include := update.JobReset || len(update.JobDelta) > 0; include {
+		delta := update.JobDelta
+		if delta == nil {
+			delta = []string{}
+		}
+		encoded, err := json.Marshal(delta)
+		if err != nil {
+			return nil, err
+		}
+		jobJSON = appendSSELogFields(jobJSON, encoded, update.JobReset)
+	}
+
+	frame := make([]byte, 0, len(scanJSON)+len(jobJSON)+64)
+	frame = append(frame, "event: state\ndata: {\"scan\":"...)
+	frame = append(frame, scanJSON...)
+	frame = append(frame, ",\"job\":"...)
+	frame = append(frame, jobJSON...)
+	frame = append(frame, ",\"dataset_version\":"...)
+	frame = strconv.AppendUint(frame, base.version, 10)
+	frame = append(frame, '}', '\n', '\n')
 	return frame, nil
 }
 
@@ -295,7 +316,7 @@ func (h *sseHub) snapshotSubscribers() map[*sseSubscriber]sseSubscriberCursor {
 	h.mu.Lock()
 	cursors := make(map[*sseSubscriber]sseSubscriberCursor, len(h.clients))
 	for sub := range h.clients {
-		cursors[sub] = sseSubscriberCursor{state: append([]byte(nil), sub.state...), jobID: sub.jobID, logSequence: sub.logSequence, scanID: sub.scanID, scanLogSequence: sub.scanLogSequence}
+		cursors[sub] = sseSubscriberCursor{state: sub.state, jobID: sub.jobID, logSequence: sub.logSequence, scanID: sub.scanID, scanLogSequence: sub.scanLogSequence}
 	}
 	h.mu.Unlock()
 	return cursors
@@ -319,7 +340,7 @@ func (h *sseHub) broadcastSnapshot(snap liveStateSnapshot, cursors map[*sseSubsc
 		if _, exists := h.clients[sub]; !exists { continue }
 		select {
 		case sub.events <- frame:
-			sub.state = append(sub.state[:0], base.state...)
+			sub.state = base.state
 			sub.jobID, sub.logSequence = snap.JobID, snap.JobLogSeq
 			sub.scanID, sub.scanLogSequence = snap.ScanID, snap.ScanLogSeq
 		default:
@@ -430,12 +451,11 @@ func (h *sseHub) run(ctx context.Context) {
 	}
 }
 
-func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, data []byte) error {
-	controller := http.NewResponseController(w)
+func writeSSEFrame(w http.ResponseWriter, controller *http.ResponseController, data []byte) error {
 	_ = controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	_, err := w.Write(data)
 	if err == nil {
-		flusher.Flush()
+		err = controller.Flush()
 	}
 	_ = controller.SetWriteDeadline(time.Time{})
 	return err
@@ -448,16 +468,12 @@ func serveEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "Method Not Allowed"})
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "Streaming is not supported", http.StatusInternalServerError)
-		return
-	}
+	controller := http.NewResponseController(w)
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
-	if writeSSEFrame(w, flusher, []byte("retry: 2000\n\n")) != nil {
+	if writeSSEFrame(w, controller, []byte("retry: 2000\n\n")) != nil {
 		return
 	}
 
@@ -473,7 +489,7 @@ func serveEvents(w http.ResponseWriter, r *http.Request) {
 	// Deliver the initial full live snapshot even when the request context is
 	// already closing; this also makes initialization deterministic in tests.
 	initial, open := <-events
-	if !open || writeSSEFrame(w, flusher, initial) != nil {
+	if !open || writeSSEFrame(w, controller, initial) != nil {
 		return
 	}
 	heartbeat.Reset(sseHeartbeatInterval)
